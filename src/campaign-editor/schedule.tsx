@@ -21,6 +21,7 @@ export type RecurringSchedule = {
 	next_run_at: string;
 	last_run_at: string;
 	error: string;
+	schedule_revision?: string;
 	next_run_label: string;
 	last_run_label: string;
 	child_count: number;
@@ -31,6 +32,7 @@ export type RecurringPayload = {
 	campaign_id: number;
 	is_draft: boolean;
 	is_child: boolean;
+	schedule_revision?: string;
 	recurring: RecurringSchedule;
 	children: RecurringChild[];
 	child_count: number;

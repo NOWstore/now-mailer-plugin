@@ -36,8 +36,10 @@ final class Routes {
 			array(
 				$this->route( 'GET', 'read' ),
 				$this->route( 'PUT', 'save', array(
-					'revision' => array( 'type' => 'string', 'required' => true ),
-					'draft'    => array( 'type' => 'object', 'required' => true ),
+					'revision'      => array( 'type' => 'string', 'required' => true ),
+					'draft'         => array( 'type' => 'object', 'required' => true ),
+					'allow_partial' => array( 'type' => 'boolean', 'default' => false ),
+					'audience_edited' => array( 'type' => 'boolean', 'default' => false ),
 				) ),
 				$this->route( 'POST', 'template', array(
 					'template_id' => array( 'type' => 'integer', 'required' => true, 'minimum' => 1 ),
@@ -105,6 +107,14 @@ final class Routes {
 							'type' => 'string',
 							'enum' => array( 'active', 'paused', 'inactive' ),
 						),
+						'revision'  => array(
+							'type'     => 'string',
+							'required' => true,
+						),
+						'schedule_revision' => array(
+							'type'    => 'string',
+							'default' => '',
+						),
 						'frequency' => array(
 							'type'     => 'string',
 							'enum'     => array( 'daily', 'weekly', 'monthly' ),
@@ -133,6 +143,14 @@ final class Routes {
 							'enum'     => array( 'pause', 'resume', 'disable', 'generate' ),
 							'required' => true,
 						),
+						'revision' => array(
+							'type'    => 'string',
+							'default' => '',
+						),
+						'schedule_revision' => array(
+							'type'    => 'string',
+							'default' => '',
+						),
 					)
 				),
 			)
@@ -154,7 +172,7 @@ final class Routes {
 		return (int) $request->get_url_params()['id'];
 	}
 
-	public function read( \WP_REST_Request $request ) {
+	public function read( \WP_REST_Request $request, bool $include_catalogs = false ) {
 		$id = self::id( $request );
 		$post = Campaigns::get( $id );
 		if ( ! $post ) {
@@ -176,12 +194,13 @@ final class Routes {
 			$data += array(
 				'draft'    => $draft,
 				'revision' => Campaigns::revision( $draft ),
+				'audience_error' => ! empty( $draft['audience_incomplete'] ) ? Campaigns::audience_incomplete_error()->get_error_message() : '',
 				'lists'    => $this->terms( 'list' ),
 				'tags'     => $this->terms( 'tag' ),
 				'segments' => $this->segment_options(),
 			);
 
-			if ( 'GET' === $request->get_method() ) {
+			if ( $include_catalogs || 'GET' === $request->get_method() ) {
 				$data['templates'] = $this->template_options();
 				$data['advanced']  = AdvancedFilters::catalog();
 			}
@@ -300,7 +319,10 @@ final class Routes {
 	}
 
 	public function save( \WP_REST_Request $request ) {
-		$result = Campaigns::save( self::id( $request ), $request['draft'], $request['revision'] );
+		$allow_partial = rest_sanitize_boolean( $request['allow_partial'] ?? false );
+		$audience_edited = rest_sanitize_boolean( $request['audience_edited'] ?? false );
+		$result = Campaigns::save( self::id( $request ), $request['draft'], $request['revision'], $allow_partial, $audience_edited );
+
 		return is_wp_error( $result ) ? $result : $this->read( $request );
 	}
 
@@ -398,7 +420,7 @@ final class Routes {
 			? $delivery->confirm( $id, $request['token'], $request['schedule'], $request['schedule_end'] )
 			: $delivery->transition( $id, $request['op'] );
 
-		return is_wp_error( $result ) ? $result : $this->read( $request );
+		return is_wp_error( $result ) ? $result : $this->read( $request, 'unschedule' === $request['op'] );
 	}
 
 	public function duplicate( \WP_REST_Request $request ) {
@@ -514,7 +536,7 @@ final class Routes {
 			$result = $report->retry_jobs( $job_ids, $id );
 
 			if ( $result['retried'] > 0 ) {
-				Queue::schedule( 1 );
+				Queue::schedule( 0 );
 			}
 
 			return array_merge(
@@ -650,26 +672,26 @@ final class Routes {
 	 * @return array|\WP_Error
 	 */
 	public function save_recurring( \WP_REST_Request $request ) {
-		$id = self::id( $request );
-		// A schedule save is not an activation. Omit status to keep whatever
-		// another tab last stored; only explicit status calls change it.
-		$status = $request->has_param( 'status' )
-			? (string) $request['status']
-			: Recurring::settings( $id )['status'];
+		$id                = self::id( $request );
+		$schedule_revision = (string) ( $request['schedule_revision'] ?? '' );
+		$preserve_status   = ! $request->has_param( 'status' );
+		$input             = array(
+			'frequency' => (string) $request['frequency'],
+			'time'      => (string) $request['time'],
+			'day'       => is_scalar( $request['day'] ) ? (string) $request['day'] : '',
+			'auto_send' => true === $request['auto_send'],
+		);
 
-		if ( ! $request->has_param( 'status' ) && '' === (string) get_post_meta( $id, Recurring::META_STATUS, true ) ) {
-			$status = Recurring::STATUS_ACTIVE;
+		if ( ! $preserve_status ) {
+			$input['status'] = (string) $request['status'];
 		}
 
 		$result = Recurring::save(
 			$id,
-			array(
-				'status'    => $status,
-				'frequency' => (string) $request['frequency'],
-				'time'      => (string) $request['time'],
-				'day'       => is_scalar( $request['day'] ) ? (string) $request['day'] : '',
-				'auto_send' => true === $request['auto_send'],
-			)
+			$input,
+			(string) $request['revision'],
+			$schedule_revision,
+			$preserve_status
 		);
 
 		return is_wp_error( $result ) ? $result : $this->recurring_payload( $id );
@@ -681,11 +703,17 @@ final class Routes {
 	 * @return array|\WP_Error|\WP_REST_Response
 	 */
 	public function recurring_action( \WP_REST_Request $request ) {
-		$id = self::id( $request );
-		$op = (string) $request['op'];
+		$id                = self::id( $request );
+		$op                = (string) $request['op'];
+		$revision          = (string) ( $request['revision'] ?? '' );
+		$schedule_revision = (string) ( $request['schedule_revision'] ?? '' );
+
+		if ( in_array( $op, array( 'resume', 'generate' ), true ) && '' === $revision ) {
+			return Campaigns::error( 'draft_changed', __( '草稿已變更。請重新整理後再編輯。', 'now-mailer' ), 409 );
+		}
 
 		if ( 'generate' === $op ) {
-			$child = Recurring::generate_now( $id );
+			$child = Recurring::generate_now( $id, $revision, $schedule_revision );
 
 			return is_wp_error( $child )
 				? $child
@@ -693,9 +721,9 @@ final class Routes {
 		}
 
 		$result = match ( $op ) {
-			'pause'  => Recurring::pause( $id ),
-			'resume' => Recurring::resume( $id ),
-			default  => Recurring::disable( $id ),
+			'pause'  => Recurring::pause( $id, $schedule_revision ),
+			'resume' => Recurring::resume( $id, $revision, $schedule_revision ),
+			default  => Recurring::disable( $id, $schedule_revision ),
 		};
 
 		return is_wp_error( $result ) ? $result : $this->recurring_payload( $id );
@@ -729,13 +757,16 @@ final class Routes {
 			);
 		}
 
+		$recurring = Recurring::summary( $id );
+
 		return array(
-			'campaign_id' => $id,
-			'is_draft'    => Campaigns::STATUS_DRAFT === Campaigns::state( $id ),
-			'is_child'    => '' !== (string) get_post_meta( $id, Recurring::META_PARENT, true ),
-			'recurring'   => Recurring::summary( $id ),
-			'children'    => $children,
-			'child_count' => Recurring::child_count( $id ),
+			'campaign_id'       => $id,
+			'is_draft'          => Campaigns::STATUS_DRAFT === Campaigns::state( $id ),
+			'is_child'          => '' !== (string) get_post_meta( $id, Recurring::META_PARENT, true ),
+			'schedule_revision' => $recurring['schedule_revision'],
+			'recurring'         => $recurring,
+			'children'          => $children,
+			'child_count'       => Recurring::child_count( $id ),
 		);
 	}
 }

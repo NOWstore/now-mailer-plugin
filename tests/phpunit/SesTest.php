@@ -299,6 +299,65 @@ final class SesTest extends NowCrmTestCase {
 		$this->assertSame( 200, $response->get_status() );
 	}
 
+	public function test_early_provider_event_on_a_dispatching_job_keeps_the_claim_and_the_receipt(): void {
+		$repo = new EmailJobRepository();
+
+		foreach (
+			array(
+				'Bounce'    => array( EmailJobRepository::DELIVERY_BOUNCED, Status::BOUNCED, 'bounce_permanent' ),
+				'Complaint' => array( EmailJobRepository::DELIVERY_COMPLAINED, Status::COMPLAINED, 'complaint' ),
+			) as $type => $expected
+		) {
+			list( $delivery_status, $contact_status, $reason ) = $expected;
+			$email   = 'early-' . strtolower( $type ) . '@example.test';
+			$contact = $this->make_contact( array( 'email' => $email ) );
+
+			$id = $repo->enqueue(
+				array(
+					'job_key'   => 'early-' . strtolower( $type ),
+					'kind'      => 'custom',
+					'recipient' => $email,
+					'subject'   => 'Fixture',
+				)
+			);
+			$this->assertIsInt( $id );
+
+			$token = 'tok-early-' . strtolower( $type );
+			$rows  = $repo->claim( 1, $token );
+
+			$this->assertCount( 1, $rows );
+			$this->assertSame( (int) $id, (int) $rows[0]['id'] );
+			$this->assertTrue( $repo->begin_dispatch( (int) $id, $token ) );
+
+			$correlation = (string) $repo->get( (int) $id )['ses_correlation'];
+			$this->assertNotSame( '', $correlation );
+
+			// The provider event arrives while the transport handoff is
+			// still in flight: suppression must not rewrite the row.
+			$result = ( new Processor() )->process(
+				$this->envelope( $type, $this->tagged( $type, $email, $correlation ) )
+			);
+
+			$this->assertSame( $reason, $result['reason'] );
+			$this->assertSame( $contact_status, $this->contacts->get( $contact )['status'] );
+
+			$job = $repo->get( (int) $id );
+			$this->assertSame( EmailJobRepository::STATUS_SENDING, $job['status'] );
+			$this->assertSame( EmailJobRepository::PHASE_DISPATCHING, $job['dispatch_phase'] );
+			$this->assertSame( $token, $job['claim_token'] );
+			$this->assertSame( $delivery_status, $job['delivery_status'] );
+
+			// The worker's own acceptance still lands and preserves the
+			// provider receipt recorded moments earlier.
+			$this->assertTrue( $repo->mark_accepted( (int) $id, $token, 'nowcrm-' . (int) $id . '@example.test' ) );
+
+			$job = $repo->get( (int) $id );
+			$this->assertSame( EmailJobRepository::STATUS_ACCEPTED, $job['status'] );
+			$this->assertSame( $delivery_status, $job['delivery_status'] );
+			$this->assertSame( 'nowcrm-' . (int) $id . '@example.test', $job['message_id'] );
+		}
+	}
+
 	public function test_ambiguous_unknown_keeps_marker_for_late_signed_complaint(): void {
 		$repo  = new EmailJobRepository();
 		$email = 'late-complaint@example.test';

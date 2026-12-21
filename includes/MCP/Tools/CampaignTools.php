@@ -158,7 +158,7 @@ final class CampaignTools {
 				return $merged;
 			}
 
-			$saved = Campaigns::save( $id, $merged, $revision );
+			$saved = Campaigns::save( $id, $merged, $revision, false, self::audienceEdited( $params, $merged ) );
 			if ( is_wp_error( $saved ) ) {
 				return McpHelper::from_wp_error( $saved, 422 );
 			}
@@ -426,6 +426,31 @@ final class CampaignTools {
 		}
 
 		return $draft;
+	}
+
+	/**
+	 * Whether the caller explicitly supplied the recipient-selecting audience
+	 * input for the resulting scope (so a content-only or exclude-only update
+	 * never clears a persisted audience_incomplete marker).
+	 *
+	 * @param array<string, mixed> $params Raw tool params.
+	 * @param array<string, mixed> $merged Draft after merging params.
+	 */
+	private static function audienceEdited( array $params, array $merged ): bool {
+		if ( empty( $params['audience'] ) || ! is_array( $params['audience'] ) ) {
+			return false;
+		}
+
+		$input = $params['audience'];
+		$scope = (string) ( $merged['audience']['scope'] ?? '' );
+
+		return match ( $scope ) {
+			'all'      => array_key_exists( 'scope', $input ),
+			'rules'    => array_key_exists( 'include', $input ),
+			'segments' => array_key_exists( 'segment', $input ),
+			'advanced' => array_key_exists( 'filters', $input ),
+			default    => false,
+		};
 	}
 
 	/**

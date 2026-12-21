@@ -1,0 +1,132 @@
+# Isolated delivery harness. One MariaDB, three disposable WP sites.
+# The `isolated` network is internal (no egress); the only published ports are
+# bound to host loopback for inspection. All acceptance mail is capture-only.
+name: nowcrm-delivery
+
+x-wp-common: &wp-environment
+  WORDPRESS_DB_HOST: db:3306
+  WORDPRESS_DB_USER: ${DELIVERY_DB_USER:-delivery}
+  WORDPRESS_DB_PASSWORD: ${DELIVERY_DB_PASSWORD:-deliverypass}
+  DELIVERY_CAPTURE_DIR: /delivery-capture
+  # HARNESS-4: web (Apache loopback/cron) delay is normalized at up time;
+  # per-process worker overrides via docker exec -e for interruption phases.
+  DELIVERY_TRANSPORT_DELAY_MS: "${DELIVERY_TRANSPORT_DELAY_MS:-100}"
+  DELIVERY_DELAY_BEFORE_CAPTURE_MS: "${DELIVERY_DELAY_BEFORE_CAPTURE_MS:-0}"
+  DELIVERY_FLUENT_EFFECTIVE_RATE: "${DELIVERY_FLUENT_EFFECTIVE_RATE:-5}"
+  DELIVERY_KILL_AFTER_CAPTURE: "${DELIVERY_KILL_AFTER_CAPTURE:-0}"
+
+x-cli-common: &cli-common
+  profiles: ["cli"]
+  image: wordpress:cli-php8.3
+  user: "${DELIVERY_WP_UID:-501}:${DELIVERY_WP_GID:-20}"
+  depends_on: [db]
+  environment: *wp-environment
+  networks: [isolated]
+
+services:
+  db:
+    image: mariadb:10.11
+    environment:
+      MYSQL_ROOT_PASSWORD: ${DELIVERY_DB_ROOT_PASSWORD:-rootpass123}
+      MYSQL_USER: ${DELIVERY_DB_USER:-delivery}
+      MYSQL_PASSWORD: ${DELIVERY_DB_PASSWORD:-deliverypass}
+    volumes:
+      - ./fixtures/sql/init.sql:/docker-entrypoint-initdb.d/init.sql:ro
+      - db_data:/var/lib/mysql
+    networks: [isolated]
+    healthcheck:
+      test: ["CMD", "healthcheck.sh", "--connect", "--innodb_initialized"]
+      interval: 3s
+      timeout: 3s
+      retries: 20
+
+  # --- new (working tree) -------------------------------------------------
+  wp-new:
+    image: wordpress:latest
+    depends_on: [db]
+    ports: ["127.0.0.1:${DELIVERY_PORT_NEW:-18081}:80"]
+    environment: *wp-environment
+    volumes:
+      - ./.work/sites/new:/var/www/html
+      - ../../../:/var/www/html/wp-content/plugins/now-mailer:ro
+      - ./.work/new/capture:/delivery-capture
+      - ./fixtures/mu-plugins/delivery-capture.php:/var/www/html/wp-content/mu-plugins/delivery-capture.php:ro
+      - ./fixtures/mu-plugins/delivery-fluent-rate.php:/var/www/html/wp-content/mu-plugins/delivery-fluent-rate.php:ro
+      - ./fixtures/php:/opt/delivery/fixtures/php:ro
+    networks: [isolated]
+
+  cli-new:
+    <<: *cli-common
+    environment:
+      <<: *wp-environment
+      DELIVERY_SITE: new
+    volumes:
+      - ./.work/sites/new:/var/www/html
+      - ../../../:/var/www/html/wp-content/plugins/now-mailer:ro
+      - ./.work/new/capture:/delivery-capture
+      - ./fixtures/mu-plugins/delivery-capture.php:/var/www/html/wp-content/mu-plugins/delivery-capture.php:ro
+      - ./fixtures/mu-plugins/delivery-fluent-rate.php:/var/www/html/wp-content/mu-plugins/delivery-fluent-rate.php:ro
+      - ./fixtures:/opt/delivery/fixtures:ro
+
+  # --- old NOW (explicit snapshot (DELIVERY_OLD_NOW_SRC) materialized by prepare.sh) --------------------
+  wp-old:
+    image: wordpress:latest
+    depends_on: [db]
+    ports: ["127.0.0.1:${DELIVERY_PORT_OLD:-18082}:80"]
+    environment: *wp-environment
+    volumes:
+      - ./.work/sites/old:/var/www/html
+      - ./.work/old-now:/var/www/html/wp-content/plugins/now-mailer:ro
+      - ./.work/old/capture:/delivery-capture
+      - ./fixtures/mu-plugins/delivery-capture.php:/var/www/html/wp-content/mu-plugins/delivery-capture.php:ro
+      - ./fixtures/mu-plugins/delivery-fluent-rate.php:/var/www/html/wp-content/mu-plugins/delivery-fluent-rate.php:ro
+      - ./fixtures/php:/opt/delivery/fixtures/php:ro
+    networks: [isolated]
+
+  cli-old:
+    <<: *cli-common
+    environment:
+      <<: *wp-environment
+      DELIVERY_SITE: old
+    volumes:
+      - ./.work/sites/old:/var/www/html
+      - ./.work/old-now:/var/www/html/wp-content/plugins/now-mailer:ro
+      - ./.work/old/capture:/delivery-capture
+      - ./fixtures/mu-plugins/delivery-capture.php:/var/www/html/wp-content/mu-plugins/delivery-capture.php:ro
+      - ./fixtures/mu-plugins/delivery-fluent-rate.php:/var/www/html/wp-content/mu-plugins/delivery-fluent-rate.php:ro
+      - ./fixtures:/opt/delivery/fixtures:ro
+
+  # --- FluentCRM 3.3.1 -----------------------------------------------------
+  wp-fluent:
+    image: wordpress:latest
+    depends_on: [db]
+    ports: ["127.0.0.1:${DELIVERY_PORT_FLUENT:-18083}:80"]
+    environment: *wp-environment
+    volumes:
+      - ./.work/sites/fluent:/var/www/html
+      - ../../../../fluent-crm:/var/www/html/wp-content/plugins/fluent-crm:ro
+      - ./.work/fluent/capture:/delivery-capture
+      - ./fixtures/mu-plugins/delivery-capture.php:/var/www/html/wp-content/mu-plugins/delivery-capture.php:ro
+      - ./fixtures/mu-plugins/delivery-fluent-rate.php:/var/www/html/wp-content/mu-plugins/delivery-fluent-rate.php:ro
+      - ./fixtures/php:/opt/delivery/fixtures/php:ro
+    networks: [isolated]
+
+  cli-fluent:
+    <<: *cli-common
+    environment:
+      <<: *wp-environment
+      DELIVERY_SITE: fluent
+    volumes:
+      - ./.work/sites/fluent:/var/www/html
+      - ../../../../fluent-crm:/var/www/html/wp-content/plugins/fluent-crm:ro
+      - ./.work/fluent/capture:/delivery-capture
+      - ./fixtures/mu-plugins/delivery-capture.php:/var/www/html/wp-content/mu-plugins/delivery-capture.php:ro
+      - ./fixtures/mu-plugins/delivery-fluent-rate.php:/var/www/html/wp-content/mu-plugins/delivery-fluent-rate.php:ro
+      - ./fixtures:/opt/delivery/fixtures:ro
+
+networks:
+  isolated:
+    internal: true
+
+volumes:
+  db_data:

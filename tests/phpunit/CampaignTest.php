@@ -6,6 +6,7 @@
  */
 
 use NowCRM\Campaign\Campaigns;
+use NowCRM\Campaign\Recurring;
 use NowCRM\Contacts\Status;
 use NowCRM\Email\EmailDispatcher;
 use NowCRM\Email\EmailJobRepository;
@@ -113,6 +114,210 @@ final class CampaignTest extends NowCrmTestCase {
 		$this->assertStringContainsString( 'Content-Security-Policy', $preview );
 		$this->assertStringNotContainsString( 'HTML body', $preview );
 		$this->assertSame( 201, $this->api( 'POST', $id, '/duplicate' )->get_status() );
+	}
+
+	public function test_partial_save_preserves_previous_audience_until_audience_is_valid(): void {
+		$id     = $this->make_campaign();
+		$read   = $this->api( 'GET', $id )->get_data();
+		$draft  = $read['draft'];
+		$previous_audience = $draft['audience'];
+
+		$draft['subject']  = 'Partially saved subject';
+		$draft['html']     = '<p>Partially saved body</p>';
+		$draft['audience'] = array(
+			'scope'   => 'rules',
+			'include' => array( array( 'list' => 999999, 'tag' => 0, 'segment' => 0 ) ),
+			'exclude' => array(),
+		);
+
+		// Strict by default: an invalid audience rejects the whole save.
+		$rejected = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $read['revision'] ) );
+		$this->assertSame( 422, $rejected->get_status() );
+		$this->assertSame( 'nowcrm_invalid_audience', $rejected->get_data()['code'] );
+		$this->assertSame( 'Fixture subject', Campaigns::draft( Campaigns::get( $id ) )['subject'] );
+
+		// A stale revision still rejects before anything is written.
+		$stale = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => 'stale', 'allow_partial' => true ) );
+		$this->assertSame( 409, $stale->get_status() );
+		$this->assertSame( 'nowcrm_draft_changed', $stale->get_data()['code'] );
+		$this->assertSame( 'Fixture subject', Campaigns::draft( Campaigns::get( $id ) )['subject'] );
+
+		// allow_partial excuses only the audience; other validation still fails whole.
+		$other_draft       = $draft;
+		$other_draft['ab'] = array( 'enabled' => true, 'subject_b' => '' );
+		$other = $this->api( 'PUT', $id, '', array( 'draft' => $other_draft, 'revision' => $read['revision'], 'allow_partial' => true ) );
+		$this->assertSame( 422, $other->get_status() );
+		$this->assertSame( 'nowcrm_invalid_ab', $other->get_data()['code'] );
+		$this->assertSame( 'Fixture subject', Campaigns::draft( Campaigns::get( $id ) )['subject'] );
+
+		$saved = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $read['revision'], 'allow_partial' => true ) );
+		$this->assertSame( 200, $saved->get_status() );
+		$data = $saved->get_data();
+		$this->assertIsString( $data['audience_error'] );
+		$this->assertNotSame( '', $data['audience_error'] );
+		$this->assertSame( $previous_audience, $data['draft']['audience'] );
+		$this->assertSame( 'Partially saved subject', $data['draft']['subject'] );
+		$this->assertSame( '<p>Partially saved body</p>', $data['draft']['html'] );
+		$this->assertNotSame( $read['revision'], $data['revision'] );
+
+		$stored = $this->api( 'GET', $id )->get_data();
+		$this->assertSame( $previous_audience, $stored['draft']['audience'] );
+		$this->assertSame( 'Partially saved subject', $stored['draft']['subject'] );
+		$this->assertSame( $data['revision'], $stored['revision'] );
+	}
+
+	public function test_incomplete_audience_marker_blocks_send_until_explicit_correction(): void {
+		$id = $this->make_campaign();
+		$this->make_contact( array( 'email' => 'marker-' . wp_generate_password( 6, false ) . '@example.test' ) );
+		$token = $this->review( $id )['token'];
+
+		$read  = $this->api( 'GET', $id )->get_data();
+		$draft = $read['draft'];
+		$previous_audience = $draft['audience'];
+		$draft['subject']  = 'Blocked subject';
+		$draft['audience'] = array(
+			'scope'   => 'rules',
+			'include' => array( array( 'list' => 999999, 'tag' => 0, 'segment' => 0 ) ),
+			'exclude' => array(),
+		);
+		$partial = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $read['revision'], 'allow_partial' => true, 'audience_edited' => true ) );
+		$this->assertSame( 200, $partial->get_status() );
+
+		$stored = $this->api( 'GET', $id )->get_data();
+		$this->assertNotSame( '', $stored['audience_error'] );
+		$this->assertTrue( $stored['draft']['audience_incomplete'] );
+		$this->assertSame( $previous_audience, $stored['draft']['audience'] );
+
+		$review = $this->api( 'GET', $id, '/review', array( 'revision' => $stored['revision'] ) );
+		$this->assertSame( 422, $review->get_status() );
+		$this->assertSame( 'nowcrm_invalid_audience', $review->get_data()['code'] );
+
+		$confirm = $this->action( $id, 'confirm', array( 'token' => $token ) );
+		$this->assertSame( 422, $confirm->get_status() );
+		$this->assertSame( 'nowcrm_invalid_audience', $confirm->get_data()['code'] );
+		$this->assertSame( 0, $this->jobs->campaign_stats( $id )['total'] );
+
+		// Resaving the preserved (valid) audience without an explicit edit must not clear the marker.
+		$draft                     = $stored['draft'];
+		$draft['subject']          = 'Still blocked subject';
+		$draft['audience']         = array( 'scope' => 'rules', 'include' => array(), 'exclude' => array() );
+		$resaved                   = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $stored['revision'] ) );
+		$this->assertSame( 200, $resaved->get_status() );
+		$this->assertNotSame( '', $resaved->get_data()['audience_error'] );
+		$this->assertTrue( Campaigns::draft( Campaigns::get( $id ) )['audience_incomplete'] );
+		$this->assertSame( $previous_audience, Campaigns::draft( Campaigns::get( $id ) )['audience'] );
+
+		$duplicate_id = Campaigns::duplicate( Campaigns::get( $id ) );
+		$this->assertTrue( Campaigns::draft( Campaigns::get( $duplicate_id ) )['audience_incomplete'] );
+
+		// Only an explicit, valid, usable audience correction clears the marker.
+		$read                      = $this->api( 'GET', $id )->get_data();
+		$draft                     = $read['draft'];
+		$draft['audience']         = $previous_audience;
+		$corrected                 = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $read['revision'], 'audience_edited' => true ) );
+		$this->assertSame( 200, $corrected->get_status() );
+		$this->assertSame( '', $corrected->get_data()['audience_error'] );
+		$this->assertArrayNotHasKey( 'audience_incomplete', Campaigns::draft( Campaigns::get( $id ) ) );
+
+		$new_token = $this->review( $id )['token'];
+		$this->assertSame( 200, $this->action( $id, 'confirm', array( 'token' => $new_token ) )->get_status() );
+	}
+
+	public function test_partial_save_is_blocked_while_recurring_schedule_is_active(): void {
+		$id = $this->make_campaign();
+		update_post_meta( $id, Recurring::META_STATUS, Recurring::STATUS_ACTIVE );
+		$read  = $this->api( 'GET', $id )->get_data();
+		$draft = $read['draft'];
+
+		$draft['subject']  = 'Must not be saved';
+		$draft['html']     = '<p>Must not be saved</p>';
+		$draft['audience'] = array(
+			'scope'   => 'rules',
+			'include' => array( array( 'list' => 999999, 'tag' => 0, 'segment' => 0 ) ),
+			'exclude' => array(),
+		);
+
+		$blocked = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $read['revision'], 'allow_partial' => true ) );
+		$this->assertSame( 422, $blocked->get_status() );
+		$this->assertSame( 'nowcrm_invalid_audience', $blocked->get_data()['code'] );
+		$this->assertStringContainsString( '暫停定期排程', $blocked->get_data()['message'] );
+
+		$stored = Campaigns::draft( Campaigns::get( $id ) );
+		$this->assertSame( 'Fixture subject', $stored['subject'] );
+		$this->assertStringNotContainsString( 'Must not be saved', $stored['html'] );
+	}
+
+	public function test_switching_from_advanced_to_all_keeps_valid_filters_without_applying_them(): void {
+		$id = $this->make_campaign();
+		$this->make_contact( array( 'first_name' => 'FilterOnly' ) );
+		$this->make_contact( array( 'first_name' => 'OtherName' ) );
+
+		$read  = $this->api( 'GET', $id )->get_data();
+		$draft = $read['draft'];
+		$draft['audience'] = array(
+			'scope'   => 'advanced',
+			'include' => array(),
+			'exclude' => array(),
+			'filters' => array(
+				'version' => 1,
+				'groups'  => array(
+					array( array( 'provider' => 'contact', 'field' => 'first_name', 'operator' => '=', 'value' => 'FilterOnly' ) ),
+				),
+			),
+		);
+		$advanced = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $read['revision'] ) );
+		$this->assertSame( 200, $advanced->get_status() );
+		$advanced_data = $advanced->get_data();
+		$plan = $advanced_data['draft']['audience']['filters'];
+		$this->assertCount( 1, $plan['groups'] );
+
+		// Switching scope keeps the normalized plan even though it is inactive.
+		$draft['audience'] = array(
+			'scope'   => 'all',
+			'include' => array(),
+			'exclude' => array(),
+			'filters' => $plan,
+		);
+		$all = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $advanced_data['revision'] ) );
+		$this->assertSame( 200, $all->get_status() );
+
+		$reloaded = $this->api( 'GET', $id )->get_data();
+		$this->assertSame( 'all', $reloaded['draft']['audience']['scope'] );
+		$this->assertSame( $plan['groups'], $reloaded['draft']['audience']['filters']['groups'] );
+
+		// Scope all still selects everybody; the retained plan is not applied.
+		$this->assertSame( 2, $this->review( $id )['count'] );
+
+		// A malformed inactive plan is dropped instead of blocking the save.
+		$draft = $reloaded['draft'];
+		$draft['subject'] = 'Saved despite malformed inactive filters';
+		$draft['audience']['filters'] = array(
+			'version' => 1,
+			'groups'  => array(
+				array( array( 'provider' => 'contact', 'field' => 'shoe_size', 'operator' => '=', 'value' => '42' ) ),
+			),
+		);
+		$saved = $this->api( 'PUT', $id, '', array( 'draft' => $draft, 'revision' => $reloaded['revision'] ) );
+		$this->assertSame( 200, $saved->get_status() );
+		$this->assertArrayNotHasKey( 'filters', $saved->get_data()['draft']['audience'] );
+		$this->assertSame( 'Saved despite malformed inactive filters', $this->api( 'GET', $id )->get_data()['draft']['subject'] );
+	}
+
+	public function test_unschedule_returns_complete_draft_catalogs(): void {
+		$id = $this->make_campaign();
+		$this->make_contact();
+		$token = $this->review( $id )['token'];
+		$schedule = wp_date( 'Y-m-d\TH:i', time() + 120 );
+		$this->assertSame( 200, $this->action( $id, 'confirm', array( 'token' => $token, 'schedule' => $schedule ) )->get_status() );
+
+		$unscheduled = $this->action( $id, 'unschedule' );
+		$this->assertSame( 200, $unscheduled->get_status() );
+		$data = $unscheduled->get_data();
+		$this->assertSame( 'draft', $data['state'] );
+		$this->assertArrayHasKey( 'templates', $data );
+		$this->assertArrayHasKey( 'advanced', $data );
+		$this->assertIsArray( $data['templates'] );
+		$this->assertIsArray( $data['advanced'] );
 	}
 
 	public function test_confirmation_rejects_same_size_audience_change_and_rolls_back(): void {

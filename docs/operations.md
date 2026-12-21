@@ -143,8 +143,11 @@ wp nowcrm ses simulate --file=/tmp/bounce.json
    - **排程**：依站台時區設定時間；
    - **立即寄送**：建立收件人 job 並喚醒 worker。
 5. 寄送中可暫停／恢復／取消；取消會把 queued job 標為 cancelled。
-6. 佇列由 Action Scheduler／WP-Cron 推進；本機可用 `NOW CRM → 寄送佇列 → 處理一批佇列`
-   或 `wp action-scheduler run --group=nowcrm`。
+6. 佇列由同一 worker 在一輪內連續處理多批：立即工作會以一次性短效站內請求喚醒；
+   排程仍會在約 1 分鐘內確保至少成功啟動過一次，遺失喚醒時由 Action Scheduler／WP-Cron
+   接手。時間或記憶體預算耗盡且仍有到期工作時，worker 會在釋放鎖後接續下一輪；真正
+   停用全部寄送仍使用設定頁的寄送總開關。後台「處理一批佇列」只處理單批，不會帶起
+   背景連鎖。
 
 寄送前會重新檢查 `subscribed` 與抑制名單；已退訂／退信／投訴者不會收到。
 
@@ -203,11 +206,11 @@ wp nowcrm ses simulate --file=/tmp/bounce.json
 | 狀態 | 意義 | 操作 |
 |---|---|---|
 | `queued` | 已排入，尚未 claim。 | 等待 worker；可取消來源。 |
-| `sending` | worker 已 claim，帶 lease。 | 不要重送；lease 過期會轉 `unknown`。 |
-| `accepted` | transport 已接受（handoff）。 | 不是送達、不是開信、不是點擊。 |
+| `sending` | worker 已 claim，帶 lease 與交付階段。 | 尚未交付的 `claimed` 逾期可安全回收；進入 `dispatching` 後只可標 `unknown`，不要重送。 |
+| `accepted` | transport 已接受（handoff）。 | 不是送達、不是開信、不是點擊；報表以已處理、部分失敗或有結果待確認區分終態。 |
 | `suppressed` | 寄送前 gate 拒絕，附原因。 | 修正資格或政策，不要重送同一 Job。 |
 | `failed` | 可重試的失敗。 | 依既有重試上限與佇列規則處理。 |
-| `unknown` | 結果不明（crash、timeout、lease 過期）。 | **不自動重寄**；先查核，必要時由人工決定。 |
+| `unknown` | 已進入交付邊界後結果不明，或舊版無階段的逾期 `sending`。 | **不自動重寄**；先查核供應商紀錄，必要時由人工決定。未交付的 `claimed` 不會誤入此狀態。 |
 | `cancelled` | 來源失效、付款、lost 或人工取消。 | 保留紀錄，不恢復同 Job。 |
 
 `accepted` 只代表 `wp_mail()`／transport 接受；不可在文件中寫成「已送達」。開信與點擊是個別事件。

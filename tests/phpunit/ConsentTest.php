@@ -20,6 +20,7 @@ use NowCRM\Email\EmailJobRepository;
 use NowCRM\Email\EmailRenderer;
 use NowCRM\Email\Queue;
 use NowCRM\Email\SuppressionRepository;
+use NowCRM\Email\WorkerWake;
 use NowCRM\Terms\TermRepository;
 
 /**
@@ -57,6 +58,28 @@ final class ConsentTest extends NowCrmTestCase {
 		$this->assertIsArray( $issued );
 
 		return $issued['token'];
+	}
+
+	/**
+	 * Remove any pending wake, token and timed worker event, and forget
+	 * which slot this request owns, as a fresh request would.
+	 */
+	private function clear_worker_wake_state(): void {
+		wp_clear_scheduled_hook( Queue::HOOK );
+
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( Queue::HOOK, array(), Queue::GROUP );
+		}
+
+		foreach ( array( WorkerWake::TOKEN_HASH_OPTION, WorkerWake::TOKEN_EXP_OPTION, WorkerWake::TOKEN_SITE_OPTION, WorkerWake::PENDING_OPTION ) as $option ) {
+			delete_option( $option );
+		}
+
+		foreach ( array( 'claimed_slot', 'consumed_slot' ) as $property ) {
+			$reflection = new ReflectionProperty( WorkerWake::class, $property );
+			$reflection->setAccessible( true );
+			$reflection->setValue( null, null );
+		}
 	}
 
 	private function make_list( string $name ): int {
@@ -232,6 +255,44 @@ final class ConsentTest extends NowCrmTestCase {
 		$this->assertSame( 1, $this->table_count( 'email_jobs', "job_key LIKE 'nowcrm-doi:{$contact}:%'" ) );
 	}
 
+	public function test_double_optin_send_wakes_the_worker_immediately(): void {
+		$contact = $this->make_contact( array( 'status' => Status::TRANSACTIONAL ) );
+
+		$this->clear_worker_wake_state();
+
+		$http_calls = 0;
+		$blocking   = null;
+		$http       = function ( $pre, $args ) use ( &$http_calls, &$blocking ) {
+			++$http_calls;
+			$blocking = $args['blocking'] ?? null;
+
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'cookies'  => array(),
+			);
+		};
+		add_filter( 'pre_http_request', $http, 10, 3 );
+
+		try {
+			$sent = $this->doi->send( $contact );
+		} finally {
+			remove_filter( 'pre_http_request', $http, 10 );
+		}
+
+		$this->assertNotWPError( $sent );
+		$this->assertTrue( $sent['sent'] );
+		$this->assertSame( 1, $http_calls, 'A queued confirmation must fire one immediate loopback wake.' );
+		$this->assertFalse( $blocking );
+		$this->assertGreaterThan( time(), (int) get_option( WorkerWake::PENDING_OPTION, 0 ) );
+
+		$this->clear_worker_wake_state();
+	}
+
 	public function test_confirmation_email_stays_queued_when_sending_is_disabled(): void {
 		$this->set_settings( array( 'email_sending_enabled' => false ) );
 
@@ -293,6 +354,44 @@ final class ConsentTest extends NowCrmTestCase {
 
 		$this->assertSame( $known['message'], $repeat['message'] );
 		$this->assertSame( 1, $this->table_count( 'email_jobs', "recipient = '" . esc_sql( $email ) . "'" ) );
+	}
+
+	public function test_preference_link_send_wakes_the_worker_immediately(): void {
+		$contact = $this->make_contact( array( 'email' => 'consent-wake@example.test' ) );
+
+		$this->clear_worker_wake_state();
+
+		$http_calls = 0;
+		$blocking   = null;
+		$http       = function ( $pre, $args ) use ( &$http_calls, &$blocking ) {
+			++$http_calls;
+			$blocking = $args['blocking'] ?? null;
+
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'cookies'  => array(),
+			);
+		};
+		add_filter( 'pre_http_request', $http, 10, 3 );
+
+		try {
+			$result = $this->prefs->request_link( 'consent-wake@example.test' );
+		} finally {
+			remove_filter( 'pre_http_request', $http, 10 );
+		}
+
+		$this->assertTrue( $result['sent'] );
+		$this->assertSame( 1, $this->table_count( 'email_jobs', "recipient = 'consent-wake@example.test'" ) );
+		$this->assertSame( 1, $http_calls, 'A queued preference link must fire one immediate loopback wake.' );
+		$this->assertFalse( $blocking );
+		$this->assertGreaterThan( time(), (int) get_option( WorkerWake::PENDING_OPTION, 0 ) );
+
+		$this->clear_worker_wake_state();
 	}
 
 	public function test_spammed_addresses_get_no_public_link(): void {

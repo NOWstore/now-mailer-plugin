@@ -27,6 +27,11 @@ final class EmailJobRepository {
 	public const STATUS_UNKNOWN    = 'unknown';
 	public const STATUS_CANCELLED  = 'cancelled';
 
+	/** Delivery boundary: claimed but never handed to the transport. */
+	public const PHASE_CLAIMED     = 'claimed';
+	/** Delivery boundary: atomically marked, transport may have it. */
+	public const PHASE_DISPATCHING = 'dispatching';
+
 	public const DELIVERY_DEFERRED  = 'deferred';
 	public const DELIVERY_DELIVERED = 'delivered';
 	public const DELIVERY_BOUNCED   = 'bounced';
@@ -434,7 +439,7 @@ final class EmailJobRepository {
 
 		[ $gate, $gate_params ] = $this->campaign_gate();
 		$sql = "UPDATE %i
-			SET status = %s, claim_token = %s, claimed_at = %s, lease_expires_at = %s,
+			SET status = %s, claim_token = %s, claimed_at = %s, dispatch_phase = %s, lease_expires_at = %s,
 				attempts = attempts + 1,
 				ses_correlation = CONCAT(id, '-', SUBSTRING(SHA2(CONCAT(%s, '-', id), 256), 1, 32)),
 				updated_at = %s
@@ -443,7 +448,7 @@ final class EmailJobRepository {
 			LIMIT %d";
 
 		$params = array_merge(
-			array( $table, self::STATUS_SENDING, $claim_token, $now, $lease, $claim_token, $now, self::STATUS_QUEUED, $now ),
+			array( $table, self::STATUS_SENDING, $claim_token, $now, self::PHASE_CLAIMED, $lease, $claim_token, $now, self::STATUS_QUEUED, $now ),
 			$gate_params,
 			array( $limit )
 		);
@@ -483,6 +488,43 @@ final class EmailJobRepository {
 	}
 
 	/**
+	 * Atomically cross the delivery boundary. Only the worker still owning
+	 * the claim, still in `claimed` phase and still within its lease may
+	 * hand the job to the transport; exactly one row must change.
+	 *
+	 * @throws \RuntimeException When the database write itself fails.
+	 */
+	public function begin_dispatch( int $id, string $claim_token ): bool {
+		global $wpdb;
+
+		$table = Schema::table( 'email_jobs' );
+		$now   = gmdate( 'Y-m-d H:i:s' );
+
+		$result = $wpdb->query(
+			$wpdb->prepare(
+				'UPDATE %i
+				SET dispatch_phase = %s, updated_at = %s
+				WHERE id = %d AND status = %s AND claim_token = %s AND dispatch_phase = %s
+					AND lease_expires_at > %s',
+				$table,
+				self::PHASE_DISPATCHING,
+				$now,
+				$id,
+				self::STATUS_SENDING,
+				$claim_token,
+				self::PHASE_CLAIMED,
+				$now
+			)
+		);
+
+		if ( false === $result ) {
+			throw new \RuntimeException( 'email_job_dispatch_update_failed' );
+		}
+
+		return 1 === (int) $result;
+	}
+
+	/**
 	 * Mark a claimed job as accepted by the transport.
 	 *
 	 * Campaign jobs pass the open/click flags that were actually injected, so
@@ -506,10 +548,11 @@ final class EmailJobRepository {
 			'message_id'    => $message_id ? substr( $message_id, 0, 191 ) : null,
 			'claim_token'   => null,
 			'claimed_at'    => null,
+			'dispatch_phase' => null,
 			'lease_expires_at' => null,
 		);
 
-		$formats = array( '%s', '%s', '%s', '%s', '%s', '%s', '%s' );
+		$formats = array( '%s', '%s', '%s', '%s', '%s', '%s', '%s', '%s' );
 
 		if ( null !== $tracking ) {
 			$job = $this->get( $id );
@@ -569,7 +612,7 @@ final class EmailJobRepository {
 		return (bool) $wpdb->query(
 			$wpdb->prepare(
 				'UPDATE %i
-				SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL,
+				SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL, lease_expires_at = NULL,
 					ses_correlation = NULL, available_at = %s, updated_at = %s
 				WHERE id = %d AND claim_token = %s AND status = %s',
 				$table,
@@ -598,9 +641,9 @@ final class EmailJobRepository {
 		return (bool) $wpdb->query(
 			$wpdb->prepare(
 				'UPDATE %i
-				SET status = %s, available_at = %s, claim_token = NULL, claimed_at = NULL,
+				SET status = %s, available_at = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL,
 					lease_expires_at = NULL, ses_correlation = NULL, last_error = %s, attempts = GREATEST(0, attempts - 1), updated_at = %s
-				WHERE id = %d AND claim_token = %s AND status = %s',
+				WHERE id = %d AND claim_token = %s AND status = %s AND dispatch_phase = %s',
 				$table,
 				self::STATUS_QUEUED,
 				$when,
@@ -608,7 +651,8 @@ final class EmailJobRepository {
 				$now,
 				$id,
 				$claim_token,
-				self::STATUS_SENDING
+				self::STATUS_SENDING,
+				self::PHASE_CLAIMED
 			)
 		);
 	}
@@ -625,7 +669,7 @@ final class EmailJobRepository {
 		return (bool) $wpdb->query(
 			$wpdb->prepare(
 				'UPDATE %i
-				SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL, ses_correlation = NULL, updated_at = %s
+				SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL, lease_expires_at = NULL, ses_correlation = NULL, updated_at = %s
 				WHERE id = %d AND claim_token = %s AND status = %s',
 				$table,
 				self::STATUS_SUPPRESSED,
@@ -668,9 +712,17 @@ final class EmailJobRepository {
 	}
 
 	/**
-	 * Recover jobs whose worker crashed after claiming.
+	 * Recover jobs whose worker crashed after claiming, one row at a time.
 	 *
-	 * @return int Number of rows moved to unknown.
+	 * `claimed` rows never crossed the delivery boundary: requeue them with
+	 * the attempt refunded, unless a provider receipt or a suppression says
+	 * otherwise. `dispatching` rows and legacy rows (phase NULL) may already
+	 * have reached the transport, so they become unknown and are never
+	 * auto-resent. Every update is conditioned on the expired lease and the
+	 * phase read above, so it is mutually exclusive with begin_dispatch().
+	 *
+	 * @return int Number of rows recovered.
+	 * @throws \RuntimeException When a recovery write or read fails.
 	 */
 	public function release_stale(): int {
 		global $wpdb;
@@ -678,19 +730,232 @@ final class EmailJobRepository {
 		$table = Schema::table( 'email_jobs' );
 		$now   = gmdate( 'Y-m-d H:i:s' );
 
-		return (int) $wpdb->query(
-			$wpdb->prepare(
-				'UPDATE %i
-				SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL, updated_at = %s
-				WHERE status = %s AND lease_expires_at IS NOT NULL AND lease_expires_at < %s',
-				$table,
-				self::STATUS_UNKNOWN,
-				__( 'Worker lease expired; delivery result unknown.', 'now-mailer' ),
-				$now,
-				self::STATUS_SENDING,
-				$now
-			)
-		);
+		// Loop in bounded batches so a backlog larger than one page is fully
+		// recovered (and counted) in this call; anything past the cap is
+		// picked up by the next tick instead of spinning here.
+		$recovered = 0;
+		for ( $batch = 0; $batch < 20; $batch++ ) {
+			$rows = $wpdb->get_results(
+				$wpdb->prepare(
+					'SELECT id, kind, campaign_id, dispatch_phase, delivery_status, recipient FROM %i
+					WHERE status = %s AND lease_expires_at IS NOT NULL AND lease_expires_at < %s
+					ORDER BY id ASC LIMIT 500',
+					$table,
+					self::STATUS_SENDING,
+					$now
+				),
+				ARRAY_A
+			);
+
+			if ( ! is_array( $rows ) || '' !== (string) $wpdb->last_error ) {
+				throw new \RuntimeException( 'email_job_stale_select_failed' );
+			}
+			if ( ! $rows ) {
+				break;
+			}
+			$before = $recovered;
+			$recovered += $this->recover_stale_rows( $rows, $now );
+			if ( count( $rows ) < 500 || $recovered === $before ) {
+				break;
+			}
+		}
+
+		return $recovered;
+	}
+
+	/**
+	 * Recover one page of expired rows. Claimed rows whose campaign was
+	 * cancelled become cancelled (never requeued); a claimed CAS that loses
+	 * its race (receipt arrived, lease renewed) falls through to unknown
+	 * instead of leaving the row sending.
+	 *
+	 * @param array<int, array<string, mixed>> $rows Expired sending rows.
+	 * @throws \RuntimeException When a recovery write fails.
+	 */
+	private function recover_stale_rows( array $rows, string $now ): int {
+		global $wpdb;
+
+		$table = Schema::table( 'email_jobs' );
+
+		$to_unknown = function ( int $id, $phase ) use ( $wpdb, $table, $now ): int {
+			$phase_sql = self::PHASE_DISPATCHING === $phase || self::PHASE_CLAIMED === $phase
+				? 'dispatch_phase = %s'
+				: 'dispatch_phase IS NULL';
+			$params = array( $table, self::STATUS_UNKNOWN, __( 'Worker lease expired; delivery result unknown.', 'now-mailer' ), $now, $id, self::STATUS_SENDING );
+			if ( self::PHASE_DISPATCHING === $phase || self::PHASE_CLAIMED === $phase ) {
+				$params[] = $phase;
+			}
+			$params[] = $now;
+			// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- $phase_sql is one of two fixed fragments; all values are prepared.
+			$result = $wpdb->query(
+				$wpdb->prepare(
+					"UPDATE %i
+					SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, lease_expires_at = NULL, updated_at = %s
+					WHERE id = %d AND status = %s AND {$phase_sql} AND lease_expires_at < %s",
+					$params
+				)
+			);
+			// phpcs:enable
+			if ( false === $result ) {
+				throw new \RuntimeException( 'email_job_stale_update_failed' );
+			}
+
+			return (int) $result;
+		};
+
+		$recovered = 0;
+		foreach ( $rows as $row ) {
+			$id    = (int) $row['id'];
+			$phase = $row['dispatch_phase'] ?? null;
+			$has_receipt = '' !== (string) ( $row['delivery_status'] ?? '' );
+
+			if ( self::PHASE_CLAIMED === $phase && ! $has_receipt ) {
+				$result = 0;
+
+				// The cancelled-campaign condition lives inside the CAS
+				// UPDATEs themselves (EXISTS for the cancelled branch, NOT
+				// EXISTS for suppressed/requeue), so a cancellation landing
+				// between the row read and any update is decided atomically
+				// by the database — never by a stale preliminary read.
+				$campaign_id = 'campaign' === ( $row['kind'] ?? '' ) ? (int) ( $row['campaign_id'] ?? 0 ) : 0;
+				$cancel_cond = $campaign_id > 0
+					? ' AND EXISTS (SELECT 1 FROM %i WHERE post_id = %d AND meta_key = %s AND meta_value = %s)'
+					: '';
+				$not_cancel_cond = $campaign_id > 0
+					? ' AND NOT EXISTS (SELECT 1 FROM %i WHERE post_id = %d AND meta_key = %s AND meta_value = %s)'
+					: '';
+				$cancel_params = $campaign_id > 0
+					? array( $wpdb->postmeta, $campaign_id, Campaigns::META_STATUS, Campaigns::STATUS_CANCELLED )
+					: array();
+
+				$try_cancelled = function () use ( $wpdb, $table, $now, $id, $cancel_cond, $cancel_params ): int {
+					// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- $cancel_cond is a fixed EXISTS fragment; all values are prepared.
+					$result = $wpdb->query(
+						$wpdb->prepare(
+							"UPDATE %i
+							SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL, lease_expires_at = NULL, ses_correlation = NULL, updated_at = %s
+							WHERE id = %d AND status = %s AND dispatch_phase = %s AND lease_expires_at < %s AND delivery_status = %s{$cancel_cond}",
+							array_merge(
+								array(
+									$table,
+									self::STATUS_CANCELLED,
+									__( 'Worker lease expired; campaign cancelled.', 'now-mailer' ),
+									$now,
+									$id,
+									self::STATUS_SENDING,
+									self::PHASE_CLAIMED,
+									$now,
+									'',
+								),
+								$cancel_params
+							)
+						)
+					);
+					// phpcs:enable
+					if ( false === $result ) {
+						throw new \RuntimeException( 'email_job_stale_update_failed' );
+					}
+
+					return (int) $result;
+				};
+
+				if ( $campaign_id > 0 ) {
+					$result = $try_cancelled();
+				}
+
+				if ( 0 === (int) $result ) {
+					$suppressed = (int) $wpdb->get_var(
+						$wpdb->prepare(
+							'SELECT 1 FROM %i WHERE email_normalized = %s LIMIT 1',
+							Schema::table( 'suppressions' ),
+							mb_strtolower( trim( (string) $row['recipient'] ), 'UTF-8' )
+						)
+					);
+					if ( '' !== (string) $wpdb->last_error ) {
+						throw new \RuntimeException( 'email_job_stale_select_failed' );
+					}
+
+					if ( $suppressed ) {
+						// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- $not_cancel_cond is a fixed NOT EXISTS fragment; all values are prepared.
+						$result = $wpdb->query(
+							$wpdb->prepare(
+								"UPDATE %i
+								SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL, lease_expires_at = NULL, ses_correlation = NULL, updated_at = %s
+								WHERE id = %d AND status = %s AND dispatch_phase = %s AND lease_expires_at < %s AND delivery_status = %s{$not_cancel_cond}",
+								array_merge(
+									array(
+										$table,
+										self::STATUS_SUPPRESSED,
+										__( 'Worker lease expired; address suppressed.', 'now-mailer' ),
+										$now,
+										$id,
+										self::STATUS_SENDING,
+										self::PHASE_CLAIMED,
+										$now,
+										'',
+									),
+									$cancel_params
+								)
+							)
+						);
+						// phpcs:enable
+						if ( false === $result ) {
+							throw new \RuntimeException( 'email_job_stale_update_failed' );
+						}
+					} else {
+						// phpcs:disable WordPress.DB.PreparedSQL.NotPrepared -- $not_cancel_cond is a fixed NOT EXISTS fragment; all values are prepared.
+						$result = $wpdb->query(
+							$wpdb->prepare(
+								"UPDATE %i
+								SET status = %s, available_at = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL,
+									lease_expires_at = NULL, ses_correlation = NULL, attempts = GREATEST(0, attempts - 1), updated_at = %s
+								WHERE id = %d AND status = %s AND dispatch_phase = %s AND lease_expires_at < %s AND delivery_status = %s{$not_cancel_cond}",
+								array_merge(
+									array(
+										$table,
+										self::STATUS_QUEUED,
+										$now,
+										$now,
+										$id,
+										self::STATUS_SENDING,
+										self::PHASE_CLAIMED,
+										$now,
+										'',
+									),
+									$cancel_params
+								)
+							)
+						);
+						// phpcs:enable
+						if ( false === $result ) {
+							throw new \RuntimeException( 'email_job_stale_update_failed' );
+						}
+					}
+				}
+
+				if ( 0 === (int) $result && $campaign_id > 0 ) {
+					// A cancellation landing between the first cancelled CAS
+					// and the suppressed/requeue CAS made those NOT EXISTS
+					// refuse; the row is cancelled, not unknown.
+					$result = $try_cancelled();
+				}
+
+				if ( 0 === (int) $result ) {
+					// The CAS lost its race (a receipt landed, the lease was
+					// renewed): fall through to unknown rather than leaving
+					// an expired sending row behind.
+					$result = $to_unknown( $id, $phase );
+				}
+			} else {
+				// Dispatching, legacy NULL phase, or a receipt already
+				// exists: delivery may have happened, never resend.
+				$result = $to_unknown( $id, $phase );
+			}
+
+			$recovered += (int) $result;
+		}
+
+		return $recovered;
 	}
 
 	/**
@@ -736,7 +1001,12 @@ final class EmailJobRepository {
 	}
 
 	/**
-	 * Suppress every queued job of an address after a bounce/complaint/unsubscribe.
+	 * Suppress every not-yet-dispatched job of an address after a
+	 * bounce/complaint/unsubscribe: queued rows, plus claimed rows that
+	 * never crossed the delivery boundary. A dispatching row may already
+	 * be with the transport (an early provider event must not rewrite
+	 * its outcome), a legacy NULL-phase sending row has no boundary
+	 * proof, and a row with a delivery record keeps that evidence.
 	 */
 	public function suppress_email( string $email, string $reason ): int {
 		global $wpdb;
@@ -746,15 +1016,22 @@ final class EmailJobRepository {
 
 		return (int) $wpdb->query(
 			$wpdb->prepare(
-				'UPDATE %i SET status = %s, last_error = %s, updated_at = %s
-				WHERE recipient = %s AND status IN (%s, %s)',
+				'UPDATE %i
+				SET status = %s, last_error = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL,
+					lease_expires_at = NULL, ses_correlation = NULL, updated_at = %s
+				WHERE recipient = %s AND (
+					status = %s
+					OR (status = %s AND dispatch_phase = %s AND delivery_status = %s)
+				)',
 				$table,
 				self::STATUS_SUPPRESSED,
 				substr( $reason, 0, 1000 ),
 				gmdate( 'Y-m-d H:i:s' ),
 				$norm,
 				self::STATUS_QUEUED,
-				self::STATUS_SENDING
+				self::STATUS_SENDING,
+				self::PHASE_CLAIMED,
+				''
 			)
 		);
 	}
@@ -786,7 +1063,7 @@ final class EmailJobRepository {
 		return (bool) $wpdb->query(
 			$wpdb->prepare(
 				"UPDATE %i
-				SET status = %s, attempts = 0, available_at = %s, claim_token = NULL, claimed_at = NULL,
+				SET status = %s, attempts = 0, available_at = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL,
 					lease_expires_at = NULL, ses_correlation = NULL, last_error = NULL, delivery_status = '', delivery_at = NULL,
 					delivery_error = NULL, updated_at = %s
 				WHERE id = %d AND (kind <> 'campaign' OR campaign_id IS NULL) AND status IN (%s, %s, %s) AND delivery_status = ''",
@@ -863,7 +1140,7 @@ final class EmailJobRepository {
 		return (bool) $wpdb->query(
 			$wpdb->prepare(
 				"UPDATE %i
-				SET status = %s, attempts = 0, available_at = %s, claim_token = NULL, claimed_at = NULL,
+				SET status = %s, attempts = 0, available_at = %s, claim_token = NULL, claimed_at = NULL, dispatch_phase = NULL,
 					lease_expires_at = NULL, ses_correlation = NULL, last_error = NULL, delivery_status = '', delivery_at = NULL,
 					delivery_error = NULL, payload = %s, updated_at = %s
 				WHERE id = %d AND campaign_id = %d AND kind = 'campaign' AND status = %s AND delivery_status = ''",
@@ -1201,8 +1478,41 @@ final class EmailJobRepository {
 	}
 
 	/**
-	 * Number of queued jobs.
+	 * Earliest gated queued availability as a Unix timestamp, or null when
+	 * the queue has no claimable row at any time. Lets the worker wake at
+	 * the first future due time instead of busy-waking.
+	 *
+	 * @throws \RuntimeException When the lookup itself fails.
 	 */
+	public function earliest_due(): ?int {
+		global $wpdb;
+		$table = Schema::table( 'email_jobs' );
+		[ $gate, $gate_params ] = $this->campaign_gate();
+
+		// phpcs:ignore PluginCheck.Security.DirectDB.UnescapedDBParameter -- $gate is assembled by campaign_gate() from fixed clauses and prepared values.
+		$value = $wpdb->get_var(
+			$wpdb->prepare(
+				"SELECT MIN(available_at) FROM %i
+				WHERE status = %s AND attempts < max_attempts
+					AND {$gate}",
+				array_merge( array( $table, self::STATUS_QUEUED ), $gate_params )
+			)
+		);
+
+		if ( '' !== (string) $wpdb->last_error ) {
+			throw new \RuntimeException( 'email_job_earliest_failed' );
+		}
+
+		if ( ! is_string( $value ) || '' === $value ) {
+			return null;
+		}
+
+		$ts = strtotime( $value . ' UTC' );
+
+		return false === $ts ? null : $ts;
+	}
+
+	/** Number of due gated queued jobs. */
 	public function due_count(): int {
 		global $wpdb;
 		$table = Schema::table( 'email_jobs' );
@@ -1288,6 +1598,8 @@ final class EmailJobRepository {
 		}
 
 		$row['source_key'] = (string) ( $row['source_key'] ?? '' );
+		// Legacy rows keep a true NULL phase; only new claims write a value.
+		$row['dispatch_phase'] = isset( $row['dispatch_phase'] ) ? (string) $row['dispatch_phase'] : null;
 
 		foreach ( array( 'delivery_status', 'delivery_at', 'delivery_error', 'ses_correlation' ) as $key ) {
 			$row[ $key ] = (string) ( $row[ $key ] ?? '' );

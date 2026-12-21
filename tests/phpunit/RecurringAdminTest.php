@@ -258,6 +258,31 @@ final class RecurringAdminTest extends NowCrmTestCase {
 		$this->assertCount( 1, Recurring::children( $parent, 20 ) );
 	}
 
+	public function test_duplicate_of_incomplete_parent_creates_inactive_copy_that_cannot_resume(): void {
+		$parent = $this->make_parent(
+			array(
+				'title'    => 'Incomplete duplicate fixture',
+				'content'  => true,
+				'settings' => array( 'status' => Recurring::STATUS_ACTIVE, 'frequency' => 'monthly', 'time' => '11:00', 'day' => '15' ),
+			)
+		);
+		update_post_meta( $parent, Campaigns::META_AUDIENCE_INCOMPLETE, '1' );
+
+		$this->post( RecurringPage::DUPLICATE_ACTION, array( 'campaign_id' => (string) $parent ) );
+		$args = $this->query_args( $this->capture_redirect( static fn() => RecurringPage::handle_duplicate() ) );
+
+		$this->assertSame( 'recurring_duplicated', $args['nowcrm_notice'] ?? '' );
+
+		$copy = absint( $args['campaign'] ?? 0 );
+		$this->assertGreaterThan( 0, $copy );
+		$this->assertNotSame( 'trash', get_post_status( $copy ) );
+		$this->assertSame( Recurring::STATUS_INACTIVE, Recurring::settings( $copy )['status'] );
+		$this->assertTrue( Campaigns::draft( Campaigns::get( $copy ) )['audience_incomplete'] );
+
+		$this->assertWPError( Recurring::resume( $copy ) );
+		$this->assertSame( Recurring::STATUS_INACTIVE, Recurring::settings( $copy )['status'] );
+	}
+
 	public function test_delete_trashes_parent_and_children_but_leaves_normal_campaign(): void {
 		$normal = $this->make_campaign( array( 'title' => 'Untouched normal campaign' ) );
 		$parent = $this->make_parent( array( 'title' => 'Delete fixture' ) );

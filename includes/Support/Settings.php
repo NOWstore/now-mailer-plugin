@@ -109,6 +109,17 @@ final class Settings {
 	}
 
 	/**
+	 * Boolean helper bypassing the options cache, so a write made by
+	 * another request (which this request's cache cannot see) is honoured.
+	 */
+	public static function fresh_bool( string $key ): bool {
+		wp_cache_delete( self::OPTION, 'options' );
+		wp_cache_delete( 'alloptions', 'options' );
+
+		return self::bool( $key );
+	}
+
+	/**
 	 * Integer helper.
 	 */
 	public static function int( string $key ): int {

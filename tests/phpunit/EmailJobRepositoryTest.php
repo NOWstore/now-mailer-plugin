@@ -108,11 +108,12 @@ final class EmailJobRepositoryTest extends NowCrmTestCase {
 		$this->assertSame( 'permanent', $job['last_error'] );
 	}
 
-	public function test_expired_lease_becomes_unknown_not_queued(): void {
+	public function test_expired_claimed_lease_requeues_with_attempt_refunded(): void {
 		global $wpdb;
 
 		$id = $this->enqueue( 'crash' );
-		$this->jobs->claim( 1, 'worker' );
+		$rows = $this->jobs->claim( 1, 'worker' );
+		$this->assertSame( EmailJobRepository::PHASE_CLAIMED, $rows[0]['dispatch_phase'] );
 
 		$wpdb->update(
 			\NowCRM\Support\Schema::table( 'email_jobs' ),
@@ -120,14 +121,16 @@ final class EmailJobRepositoryTest extends NowCrmTestCase {
 			array( 'id' => $id )
 		);
 
+		// A claimed row never crossed the delivery boundary: safe to requeue.
 		$this->assertSame( 1, $this->jobs->release_stale() );
-		$this->assertSame( EmailJobRepository::STATUS_UNKNOWN, $this->jobs->get( $id )['status'] );
+		$job = $this->jobs->get( $id );
+		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $job['status'] );
+		$this->assertSame( 0, $job['attempts'] );
+		$this->assertNull( $job['dispatch_phase'] );
+		$this->assertSame( '', $job['ses_correlation'] );
 
-		// Unknown jobs are never auto-claimed again.
-		$this->assertSame( array(), $this->jobs->claim( 10, 'worker-2' ) );
-
-		$this->assertTrue( $this->jobs->retry( $id ) );
-		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $this->jobs->get( $id )['status'] );
+		// And it can be claimed again by a later worker.
+		$this->assertCount( 1, $this->jobs->claim( 10, 'worker-2' ) );
 	}
 
 	public function test_stale_worker_cannot_overwrite_a_reclaimed_job(): void {
@@ -156,6 +159,83 @@ final class EmailJobRepositoryTest extends NowCrmTestCase {
 		$this->assertSame( 1, $this->jobs->suppress_email( 'blocked@example.test', 'bounced' ) );
 		$this->assertSame( EmailJobRepository::STATUS_SUPPRESSED, $this->jobs->get( $target )['status'] );
 		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $this->jobs->get( $other )['status'] );
+	}
+
+	public function test_suppress_email_suppresses_a_claimed_job_and_clears_the_claim(): void {
+		$id = $this->enqueue( 'claimed-suppress', array( 'recipient' => 'claimed-blocked@example.test' ) );
+
+		$rows = $this->jobs->claim( 1, 'claimed-worker' );
+		$this->assertCount( 1, $rows );
+		$this->assertSame( EmailJobRepository::PHASE_CLAIMED, $rows[0]['dispatch_phase'] );
+		$this->assertNotSame( '', (string) $rows[0]['ses_correlation'] );
+
+		$this->assertSame( 1, $this->jobs->suppress_email( 'claimed-blocked@example.test', 'bounced' ) );
+
+		$job = $this->jobs->get( $id );
+		$this->assertSame( EmailJobRepository::STATUS_SUPPRESSED, $job['status'] );
+		$this->assertSame( 'bounced', $job['last_error'] );
+		$this->assertNull( $job['claim_token'] );
+		$this->assertNull( $job['claimed_at'] );
+		$this->assertNull( $job['dispatch_phase'] );
+		$this->assertNull( $job['lease_expires_at'] );
+		$this->assertSame( '', $job['ses_correlation'] );
+	}
+
+	public function test_suppress_email_never_touches_dispatching_legacy_or_recorded_rows(): void {
+		global $wpdb;
+
+		// Dispatching: the transport may already have the message.
+		$dispatching = $this->enqueue( 'dispatching-keep', array( 'recipient' => 'dispatching@example.test' ) );
+		$this->jobs->claim( 1, 'dispatch-worker' );
+		$this->assertTrue( $this->jobs->begin_dispatch( $dispatching, 'dispatch-worker' ) );
+
+		$this->assertSame( 0, $this->jobs->suppress_email( 'dispatching@example.test', 'bounced' ) );
+		$job = $this->jobs->get( $dispatching );
+		$this->assertSame( EmailJobRepository::STATUS_SENDING, $job['status'] );
+		$this->assertSame( EmailJobRepository::PHASE_DISPATCHING, $job['dispatch_phase'] );
+		$this->assertSame( 'dispatch-worker', $job['claim_token'] );
+
+		// Delivery record already present: the provider evidence stays.
+		$recorded = $this->enqueue( 'recorded-keep', array( 'recipient' => 'recorded@example.test' ) );
+		$this->jobs->claim( 1, 'recorded-worker' );
+		$this->assertTrue( $this->jobs->mark_delivery_event( $recorded, EmailJobRepository::DELIVERY_BOUNCED, '550' ) );
+
+		$this->assertSame( 0, $this->jobs->suppress_email( 'recorded@example.test', 'bounced' ) );
+		$job = $this->jobs->get( $recorded );
+		$this->assertSame( EmailJobRepository::STATUS_SENDING, $job['status'] );
+		$this->assertSame( EmailJobRepository::DELIVERY_BOUNCED, $job['delivery_status'] );
+		$this->assertSame( EmailJobRepository::PHASE_CLAIMED, $job['dispatch_phase'] );
+
+		// Legacy sending row without a dispatch phase: no boundary proof.
+		$legacy = $this->enqueue( 'legacy-keep', array( 'recipient' => 'legacy@example.test' ) );
+		$this->jobs->claim( 1, 'legacy-worker' );
+		$wpdb->update(
+			\NowCRM\Support\Schema::table( 'email_jobs' ),
+			array( 'dispatch_phase' => null ),
+			array( 'id' => $legacy )
+		);
+
+		$this->assertSame( 0, $this->jobs->suppress_email( 'legacy@example.test', 'bounced' ) );
+		$job = $this->jobs->get( $legacy );
+		$this->assertSame( EmailJobRepository::STATUS_SENDING, $job['status'] );
+		$this->assertNull( $job['dispatch_phase'] );
+		$this->assertSame( 'legacy-worker', $job['claim_token'] );
+	}
+
+	public function test_defer_on_a_dispatching_row_returns_false_and_leaves_it_unchanged(): void {
+		$id = $this->enqueue( 'defer-dispatching' );
+		$this->jobs->claim( 1, 'defer-worker' );
+		$this->assertTrue( $this->jobs->begin_dispatch( $id, 'defer-worker' ) );
+
+		$before = $this->jobs->get( $id );
+
+		$this->assertFalse( $this->jobs->defer( $id, 'defer-worker', 0, 'should_not_apply' ) );
+
+		$after = $this->jobs->get( $id );
+		foreach ( array( 'status', 'dispatch_phase', 'claim_token', 'attempts', 'last_error', 'available_at', 'ses_correlation' ) as $key ) {
+			$this->assertSame( $before[ $key ], $after[ $key ], $key );
+		}
+		$this->assertSame( EmailJobRepository::PHASE_DISPATCHING, $after['dispatch_phase'] );
 	}
 
 	public function test_search_filters_status_and_campaign(): void {
@@ -297,5 +377,214 @@ final class EmailJobRepositoryTest extends NowCrmTestCase {
 		$recipients = array_column( $found['items'], 'recipient' );
 		sort( $recipients );
 		$this->assertSame( array( 'stats-delivered@example.test', 'stats-unknown@example.test' ), $recipients );
+	}
+
+	private function expire_lease( int $id ): void {
+		global $wpdb;
+		$wpdb->update(
+			\NowCRM\Support\Schema::table( 'email_jobs' ),
+			array( 'lease_expires_at' => gmdate( 'Y-m-d H:i:s', time() - 60 ) ),
+			array( 'id' => $id )
+		);
+	}
+
+	public function test_begin_dispatch_crosses_the_boundary_exactly_once(): void {
+		$id = $this->enqueue( 'dispatch-once' );
+		$this->jobs->claim( 1, 'worker' );
+
+		$this->assertFalse( $this->jobs->begin_dispatch( $id, 'other-worker' ) );
+		$this->assertSame( EmailJobRepository::PHASE_CLAIMED, $this->jobs->get( $id )['dispatch_phase'] );
+
+		$this->assertTrue( $this->jobs->begin_dispatch( $id, 'worker' ) );
+		$this->assertSame( EmailJobRepository::PHASE_DISPATCHING, $this->jobs->get( $id )['dispatch_phase'] );
+
+		$this->assertFalse( $this->jobs->begin_dispatch( $id, 'worker' ) );
+	}
+
+	public function test_begin_dispatch_refuses_an_expired_lease(): void {
+		$id = $this->enqueue( 'dispatch-expired' );
+		$this->jobs->claim( 1, 'worker' );
+		$this->expire_lease( $id );
+
+		$this->assertFalse( $this->jobs->begin_dispatch( $id, 'worker' ) );
+		$this->assertSame( EmailJobRepository::PHASE_CLAIMED, $this->jobs->get( $id )['dispatch_phase'] );
+	}
+
+	public function test_release_stale_dispatching_becomes_unknown_and_is_never_resent(): void {
+		$id = $this->enqueue( 'dispatch-stale' );
+		$this->jobs->claim( 1, 'worker' );
+		$this->assertTrue( $this->jobs->begin_dispatch( $id, 'worker' ) );
+		$this->expire_lease( $id );
+
+		$this->assertSame( 1, $this->jobs->release_stale() );
+		$job = $this->jobs->get( $id );
+		$this->assertSame( EmailJobRepository::STATUS_UNKNOWN, $job['status'] );
+		$this->assertSame( EmailJobRepository::PHASE_DISPATCHING, $job['dispatch_phase'] );
+		$this->assertSame( array(), $this->jobs->claim( 10, 'worker-2' ) );
+	}
+
+	public function test_release_stale_legacy_null_phase_becomes_unknown(): void {
+		global $wpdb;
+		$id = $this->enqueue( 'dispatch-legacy' );
+		$this->jobs->claim( 1, 'worker' );
+		$wpdb->update(
+			\NowCRM\Support\Schema::table( 'email_jobs' ),
+			array( 'dispatch_phase' => null, 'lease_expires_at' => gmdate( 'Y-m-d H:i:s', time() - 60 ) ),
+			array( 'id' => $id )
+		);
+
+		$this->assertSame( 1, $this->jobs->release_stale() );
+		$this->assertSame( EmailJobRepository::STATUS_UNKNOWN, $this->jobs->get( $id )['status'] );
+	}
+
+	public function test_release_stale_claimed_with_receipt_becomes_unknown(): void {
+		$id = $this->enqueue( 'dispatch-receipt' );
+		$this->jobs->claim( 1, 'worker' );
+		$this->assertTrue( $this->jobs->mark_delivery_event( $id, EmailJobRepository::DELIVERY_DELIVERED ) );
+		$this->expire_lease( $id );
+
+		$this->assertSame( 1, $this->jobs->release_stale() );
+		$job = $this->jobs->get( $id );
+		$this->assertSame( EmailJobRepository::STATUS_UNKNOWN, $job['status'] );
+		$this->assertSame( EmailJobRepository::DELIVERY_DELIVERED, $job['delivery_status'] );
+	}
+
+	public function test_release_stale_claimed_suppressed_address_is_not_requeued(): void {
+		$id = $this->enqueue( 'dispatch-suppressed' );
+		$this->jobs->claim( 1, 'worker' );
+		( new \NowCRM\Email\SuppressionRepository() )->add( 'dispatch-suppressed@example.test', 'bounced', 'test' );
+		$this->expire_lease( $id );
+
+		$this->assertSame( 1, $this->jobs->release_stale() );
+		$this->assertSame( EmailJobRepository::STATUS_SUPPRESSED, $this->jobs->get( $id )['status'] );
+	}
+
+	public function test_earliest_due_reports_future_then_due_times(): void {
+		$this->assertNull( $this->jobs->earliest_due() );
+
+		$this->enqueue( 'earliest-future', array( 'available_at' => time() + 300 ) );
+		$earliest = $this->jobs->earliest_due();
+		$this->assertNotNull( $earliest );
+		$this->assertGreaterThan( time(), $earliest );
+
+		$this->enqueue( 'earliest-due' );
+		$this->assertLessThanOrEqual( time(), $this->jobs->earliest_due() );
+	}
+
+	public function test_begin_dispatch_refuses_a_null_lease(): void {
+		global $wpdb;
+		$id = $this->enqueue( 'dispatch-null-lease' );
+		$this->jobs->claim( 1, 'worker' );
+		$wpdb->update(
+			\NowCRM\Support\Schema::table( 'email_jobs' ),
+			array( 'lease_expires_at' => null ),
+			array( 'id' => $id )
+		);
+
+		$this->assertFalse( $this->jobs->begin_dispatch( $id, 'worker' ) );
+		$this->assertSame( EmailJobRepository::PHASE_CLAIMED, $this->jobs->get( $id )['dispatch_phase'] );
+	}
+
+	public function test_release_stale_claimed_row_of_cancelled_campaign_is_cancelled(): void {
+		$campaign_id = (int) wp_insert_post(
+			array(
+				'post_type'   => \NowCRM\Campaign\Campaigns::POST_TYPE,
+				'post_status' => 'publish',
+				'post_title'  => 'Stale cancelled fixture',
+			)
+		);
+		$this->assertGreaterThan( 0, $campaign_id );
+		update_post_meta( $campaign_id, \NowCRM\Campaign\Campaigns::META_STATUS, \NowCRM\Campaign\Campaigns::STATUS_SENDING );
+
+		$id = $this->enqueue(
+			'stale-cancelled',
+			array(
+				'kind'         => 'campaign',
+				'campaign_id'  => $campaign_id,
+				'recipient'    => 'stale-cancelled@example.test',
+			)
+		);
+		$this->assertCount( 1, $this->jobs->claim( 1, 'worker' ) );
+
+		update_post_meta( $campaign_id, \NowCRM\Campaign\Campaigns::META_STATUS, \NowCRM\Campaign\Campaigns::STATUS_CANCELLED );
+		$this->expire_lease( $id );
+
+		$this->assertSame( 1, $this->jobs->release_stale() );
+		$job = $this->jobs->get( $id );
+		$this->assertSame( EmailJobRepository::STATUS_CANCELLED, $job['status'] );
+		$this->assertNull( $job['dispatch_phase'] );
+		$this->assertSame( array(), $this->jobs->claim( 10, 'worker-2' ) );
+	}
+
+	public function test_release_stale_cancel_landing_mid_recovery_wins_atomically(): void {
+		$campaign_id = (int) wp_insert_post(
+			array(
+				'post_type'   => \NowCRM\Campaign\Campaigns::POST_TYPE,
+				'post_status' => 'publish',
+				'post_title'  => 'Stale race fixture',
+			)
+		);
+		$this->assertGreaterThan( 0, $campaign_id );
+		update_post_meta( $campaign_id, \NowCRM\Campaign\Campaigns::META_STATUS, \NowCRM\Campaign\Campaigns::STATUS_SENDING );
+
+		$id = $this->enqueue(
+			'stale-cancel-race',
+			array(
+				'kind'        => 'campaign',
+				'campaign_id' => $campaign_id,
+				'recipient'   => 'stale-cancel-race@example.test',
+			)
+		);
+		$this->assertCount( 1, $this->jobs->claim( 1, 'worker' ) );
+		$this->expire_lease( $id );
+
+		// The campaign is cancelled after the stale row was read (and after
+		// the first cancelled CAS already refused), exactly when the
+		// requeue CAS is about to execute. Its NOT EXISTS must refuse, and
+		// the retried cancelled CAS must win — never a requeue, never unknown.
+		$fired = false;
+		$hook  = function ( $query ) use ( &$fired, $campaign_id ) {
+			if ( ! $fired && false !== strpos( (string) $query, 'attempts = GREATEST' ) ) {
+				$fired = true;
+				update_post_meta( $campaign_id, \NowCRM\Campaign\Campaigns::META_STATUS, \NowCRM\Campaign\Campaigns::STATUS_CANCELLED );
+			}
+
+			return $query;
+		};
+		add_filter( 'query', $hook );
+
+		try {
+			$this->assertSame( 1, $this->jobs->release_stale() );
+		} finally {
+			remove_filter( 'query', $hook );
+		}
+
+		$this->assertTrue( $fired );
+		$job = $this->jobs->get( $id );
+		$this->assertSame( EmailJobRepository::STATUS_CANCELLED, $job['status'] );
+		$this->assertNull( $job['dispatch_phase'] );
+	}
+
+	public function test_release_stale_claimed_with_suppression_and_receipt_prefers_unknown(): void {
+		$id = $this->enqueue( 'stale-receipt-suppressed' );
+		$this->jobs->claim( 1, 'worker' );
+		( new \NowCRM\Email\SuppressionRepository() )->add( 'stale-receipt-suppressed@example.test', 'bounced', 'test' );
+		$this->assertTrue( $this->jobs->mark_delivery_event( $id, EmailJobRepository::DELIVERY_BOUNCED, '550' ) );
+		$this->expire_lease( $id );
+
+		$this->assertSame( 1, $this->jobs->release_stale() );
+		$job = $this->jobs->get( $id );
+		$this->assertSame( EmailJobRepository::STATUS_UNKNOWN, $job['status'] );
+		$this->assertSame( EmailJobRepository::DELIVERY_BOUNCED, $job['delivery_status'] );
+	}
+
+	public function test_retry_clears_the_dispatch_phase(): void {
+		$id = $this->enqueue( 'phase-retry' );
+		$this->jobs->claim( 1, 'worker' );
+		$this->assertTrue( $this->jobs->begin_dispatch( $id, 'worker' ) );
+		$this->assertTrue( $this->jobs->mark_unknown( $id, 'worker', 'wp_mail_returned_false' ) );
+
+		$this->assertTrue( $this->jobs->retry( $id ) );
+		$this->assertNull( $this->jobs->get( $id )['dispatch_phase'] );
 	}
 }

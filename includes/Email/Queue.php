@@ -29,6 +29,9 @@ final class Queue {
 	public const GROUP   = 'nowcrm';
 	public const CRON    = 'nowcrm_email_worker';
 
+	/** Budget of the run currently processing rows, if any. */
+	private ?WorkerBudget $active_budget = null;
+
 	private EmailJobRepository $jobs;
 	private EmailRenderer $renderer;
 	private EmailDispatcher $dispatcher;
@@ -50,22 +53,15 @@ final class Queue {
 		add_action( self::HOOK, array( $this, 'run' ) );
 		add_action( self::CRON, array( $this, 'run' ) );
 		add_action( 'init', array( $this, 'ensure_scheduled' ), 20 );
+		WorkerWake::register( $this );
 	}
 
 	/**
-	 * Schedule the next worker tick.
+	 * Schedule the next worker tick. Delay 0 is one non-blocking loopback
+	 * wake; a positive delay is a timed fallback at that time, never early.
 	 */
 	public static function schedule( int $delay = 0 ): void {
-		$when = time() + max( 0, $delay );
-
-		if ( function_exists( 'as_schedule_single_action' ) ) {
-			as_schedule_single_action( $when, self::HOOK, array(), self::GROUP );
-			return;
-		}
-
-		if ( ! wp_next_scheduled( self::HOOK ) ) {
-			wp_schedule_single_event( $when, self::HOOK );
-		}
+		WorkerWake::schedule( $delay );
 	}
 
 	/**
@@ -83,43 +79,189 @@ final class Queue {
 	}
 
 	/**
-	 * Worker tick.
+	 * Worker tick (scheduler / cron entry): one continuous run.
 	 */
 	public function run(): void {
-		if ( ! Settings::bool( 'email_sending_enabled' ) ) {
+		$this->run_loop( false, 'cron' );
+	}
+
+	/** Background loopback entry: same continuous run, own source label. */
+	public function run_background(): void {
+		$this->run_loop( false, 'background' );
+	}
+
+	/**
+	 * Manual single-batch entry (admin button, CLI). $force lets CLI run
+	 * while sending is disabled without opening the site switch, and a
+	 * manual run never schedules a background continuation.
+	 */
+	public function run_once( bool $force = false ): void {
+		$this->run_loop( true, 'manual', $force );
+	}
+
+	/**
+	 * One run under the site lock: claim small batches and process them
+	 * until the queue is exhausted, the budget stops it, or no progress is
+	 * made. The next wake is decided here but fired only after unlock.
+	 *
+	 * @throws \Throwable The tick failure, after recording it and backing off.
+	 */
+	private function run_loop( bool $single_batch, string $source, bool $force = false ): void {
+		if ( ! $force && ! Settings::fresh_bool( 'email_sending_enabled' ) ) {
 			return;
 		}
 
-		$lock = $this->acquire_lock();
+		$budget = new WorkerBudget( $source );
+		$lock   = $this->acquire_lock();
 
 		if ( ! $lock ) {
-			// Another worker is active; check again soon.
-			self::schedule( 20 );
+			// The lock holder's own wake decision runs after its unlock;
+			// backing off here would clear that pending wake.
 			return;
 		}
 
-		$token = bin2hex( random_bytes( 16 ) );
+		$failure             = null;
+		$wake                = null;
+		$this->active_budget = $budget;
+
 		try {
 			$this->jobs->release_stale();
 
 			$delivery = new Delivery();
 			$delivery->advance();
-			$rows = $this->jobs->claim( Settings::int( 'email_batch_size' ), $token );
+			$stop = '';
 
-			if ( $rows ) {
-				$this->process_rows( $rows, $token );
-				$delivery->advance();
-			}
-			if ( $this->jobs->due_count() > 0 ) {
-				self::schedule( 1 );
+			while ( true ) {
+				if ( $budget->memory_exhausted() ) {
+					$stop = 'memory';
+					break;
+				}
+				if ( ! $budget->can_start() ) {
+					$stop = 'budget';
+					break;
+				}
+				if ( ! $force && ! Settings::fresh_bool( 'email_sending_enabled' ) ) {
+					$stop = 'disabled';
+					break;
+				}
+
+				$token = bin2hex( random_bytes( 16 ) );
+				$rows  = $this->jobs->claim( $this->batch_size( $budget, $single_batch ), $token );
+
+				if ( ! $rows ) {
+					$stop = 'exhausted';
+					break;
+				}
+
+				$budget->record_batch();
+				$before       = $budget->progress();
+				$has_campaign = false;
+				foreach ( $rows as $row ) {
+					if ( 'campaign' === ( $row['kind'] ?? '' ) ) {
+						$has_campaign = true;
+						break;
+					}
+				}
+				$result = $this->process_rows( $rows, $token, $budget, $force );
+				$budget->record_terminal_outcomes( $result['accepted'] + $result['failed'] + $result['suppressed'] + $result['unknown'] );
+
+				if ( $has_campaign ) {
+					$delivery->advance();
+				}
+
+				if ( '' !== $budget->stop_reason() ) {
+					$stop = $budget->stop_reason();
+					break;
+				}
+				if ( $single_batch ) {
+					$stop = 'manual_batch';
+					break;
+				}
+				if ( $budget->progress() === $before && 0 === ( $result['accepted'] + $result['failed'] + $result['suppressed'] + $result['unknown'] ) ) {
+					$stop = 'no_progress';
+					break;
+				}
+
+				usleep( 10000 );
+				$budget->record_wait( 10 );
 			}
 
-			// A failed tick never reaches this point: the exception skips the
-			// record and the lock still releases in finally.
-			WorkerHealth::record();
+			$due          = $this->jobs->due_count();
+			$earliest     = $this->jobs->earliest_due();
+			$has_progress = $budget->progress() > 0;
+
+			WorkerHealth::record( $budget->metrics( $stop ) );
+
+			if ( ! $single_batch && 'disabled' !== $stop ) {
+				if ( 'budget' === $stop && $due > 0 && $has_progress ) {
+					$wake = array( 'schedule', 0 );
+				} elseif ( in_array( $stop, array( 'memory', 'no_progress', 'lock_lost' ), true ) ) {
+					$wake = array( 'backoff', 60 );
+				} elseif ( $due > 0 && $earliest !== null && $earliest <= time() ) {
+					$wake = $has_progress ? array( 'schedule', 0 ) : array( 'backoff', 60 );
+				} elseif ( $earliest !== null && $earliest > time() ) {
+					$wake = array( 'schedule', $earliest - time() );
+				}
+			}
+		} catch ( \Throwable $error ) {
+			$failure = $error;
+			WorkerHealth::failure( self::failure_reason( $error ) );
+			if ( ! $single_batch ) {
+				$wake = array( 'backoff', 60 );
+			}
 		} finally {
+			$this->active_budget = null;
 			$this->release_lock( $lock );
 		}
+
+		// Work inserted while the lock was held (after the in-lock due
+		// check) must not wait for the recurring heartbeat: recheck now
+		// that the lock is released, unless this run already decided a wake.
+		if ( null === $wake && null === $failure && ! $single_batch && Settings::fresh_bool( 'email_sending_enabled' ) ) {
+			$recheck_due      = $this->jobs->due_count();
+			$recheck_earliest = $this->jobs->earliest_due();
+			$now              = time();
+
+			if ( $recheck_due > 0 && null !== $recheck_earliest && $recheck_earliest <= $now ) {
+				$wake = array( 'schedule', 0 );
+			} elseif ( null !== $recheck_earliest && $recheck_earliest > $now ) {
+				$wake = array( 'schedule', $recheck_earliest - $now );
+			}
+		}
+
+		if ( null !== $wake ) {
+			if ( 'backoff' === $wake[0] ) {
+				WorkerWake::backoff( $wake[1] );
+			} else {
+				self::schedule( $wake[1] );
+			}
+		}
+
+		if ( null !== $failure ) {
+			throw $failure;
+		}
+	}
+
+	/**
+	 * Batch size: configured size is the ceiling, 20 is the continuous
+	 * target (manual keeps the configured size), shrunk to what the
+	 * remaining budget and recent delivery pace can finish.
+	 */
+	private function batch_size( WorkerBudget $budget, bool $single_batch ): int {
+		$configured = max( 1, Settings::int( 'email_batch_size' ) );
+		$size       = $single_batch ? $configured : min( 20, $configured );
+
+		$rate     = max( 1, Settings::int( 'email_throttle_per_second' ) );
+		$per_send = max( 1.0 / $rate, $budget->recent_transport_ms() / 1000 );
+		$fit      = (int) floor( max( 0.0, $budget->remaining() - $budget->reserve() ) / $per_send );
+
+		return max( 1, min( $size, max( 1, $fit ) ) );
+	}
+
+	private static function failure_reason( \Throwable $error ): string {
+		$reason = sanitize_key( $error->getMessage() );
+
+		return '' !== $reason && strlen( $reason ) <= 64 ? $reason : 'tick_failed';
 	}
 
 	/**
@@ -129,7 +271,7 @@ final class Queue {
 	 * @param string                           $token Claim token.
 	 * @return array{accepted: int, failed: int, suppressed: int, deferred: int, unknown: int, skipped: int}
 	 */
-	public function process_rows( array $rows, string $token ): array {
+	public function process_rows( array $rows, string $token, ?WorkerBudget $budget = null, bool $force = false ): array {
 		$result = array(
 			'accepted'   => 0,
 			'failed'     => 0,
@@ -139,35 +281,68 @@ final class Queue {
 			'skipped'    => 0,
 		);
 
-		$rate     = max( 1, Settings::int( 'email_throttle_per_second' ) );
-		$interval = (int) floor( 1000000 / $rate );
-		$deadline = microtime( true ) + 20;
+		$budget = $budget ?? $this->active_budget ?? new WorkerBudget( 'manual' );
 
-		$next_send = microtime( true );
-		foreach ( $rows as $row ) {
-			$id = (int) $row['id'];
-			if ( microtime( true ) >= $deadline ) {
-				if ( 'campaign' !== $row['kind'] || ! $this->campaign_gate( $row, $token ) ) {
-					$this->jobs->defer( $id, $token, 0 );
-					if ( 'campaign' === $row['kind'] ) {
-						$this->recheck_cancelled( (int) $row['campaign_id'] );
+		$release_rest = function ( array $rest, string $reason = '' ) use ( $token ) {
+			foreach ( $rest as $pending ) {
+				$pending_id = (int) $pending['id'];
+				if ( 'sending_disabled' === $reason ) {
+					$this->jobs->defer( $pending_id, $token, 0, $reason );
+					if ( 'campaign' === $pending['kind'] ) {
+						$this->recheck_cancelled( (int) $pending['campaign_id'] );
+					}
+					continue;
+				}
+				if ( 'campaign' !== $pending['kind'] || ! $this->campaign_gate( $pending, $token ) ) {
+					$this->jobs->defer( $pending_id, $token, 0 );
+					if ( 'campaign' === $pending['kind'] ) {
+						$this->recheck_cancelled( (int) $pending['campaign_id'] );
 					}
 				}
-				continue;
+			}
+		};
+
+		$count = count( $rows );
+		for ( $i = 0; $i < $count; $i++ ) {
+			$row = $rows[ $i ];
+			$id  = (int) $row['id'];
+
+			if ( ! $force && ! Settings::fresh_bool( 'email_sending_enabled' ) ) {
+				$budget->stop( 'disabled' );
+				$release_rest( array_slice( $rows, $i ), 'sending_disabled' );
+				break;
 			}
 
-			$sleep = (int) ( ( $next_send - microtime( true ) ) * 1000000 );
-			if ( $sleep > 0 ) {
-				usleep( $sleep );
+			if ( ! $budget->can_start() || $budget->memory_exhausted() ) {
+				$budget->stop( $budget->memory_exhausted() ? 'memory' : 'budget' );
+				$release_rest( array_slice( $rows, $i ) );
+				break;
 			}
+
+			if ( ! $budget->wait_for_slot() ) {
+				$budget->stop( 'budget' );
+				$release_rest( array_slice( $rows, $i ) );
+				break;
+			}
+
 			$job = $this->jobs->get( $id );
-			if ( ! $job || EmailJobRepository::STATUS_SENDING !== $job['status'] || $token !== $job['claim_token'] ) {
+			if ( ! $job || EmailJobRepository::STATUS_SENDING !== $job['status'] || $token !== (string) $job['claim_token'] || EmailJobRepository::PHASE_CLAIMED !== ( $job['dispatch_phase'] ?? null ) ) {
+				++$result['skipped'];
 				continue;
 			}
 
-			$next_send = microtime( true ) + $interval / 1000000;
-			$outcome = $this->process_one( $job, $token );
+			// Reserve (and persist) the throttle slot before any gate work,
+			// so a suppressed row still consumes its slot and the next
+			// request inherits the clock instead of resetting it.
+			$budget->reserve_slot();
+
+			$outcome = $this->process_one( $job, $token, $budget, $force );
 			++$result[ $outcome ];
+
+			if ( '' !== $budget->stop_reason() ) {
+				$release_rest( array_slice( $rows, $i + 1 ), 'disabled' === $budget->stop_reason() ? 'sending_disabled' : '' );
+				break;
+			}
 		}
 
 		return $result;
@@ -184,7 +359,7 @@ final class Queue {
 	 * @param array<string, mixed> $job Claimed job.
 	 * @return string accepted|failed|suppressed|unknown|deferred|skipped
 	 */
-	private function process_one( array $job, string $token ): string {
+	private function process_one( array $job, string $token, ?WorkerBudget $budget = null, bool $force = false ): string {
 		if ( $this->is_cart_job( $job ) ) {
 			$authorized = CartRepository::with_lock(
 				(int) $job['cart_id'],
@@ -237,7 +412,7 @@ final class Queue {
 			}
 		}
 
-		return $this->process_one_inner( $job, $token );
+		return $this->process_one_inner( $job, $token, $budget, $force );
 	}
 
 	/**
@@ -265,7 +440,7 @@ final class Queue {
 	 * @param array<string, mixed> $job Claimed job.
 	 * @return string accepted|failed|suppressed
 	 */
-	private function process_one_inner( array $job, string $token ): string {
+	private function process_one_inner( array $job, string $token, ?WorkerBudget $budget = null, bool $force = false ): string {
 		$kind       = (string) $job['kind'];
 		$contact_id = (int) $job['contact_id'];
 		$contact    = $contact_id > 0 ? $this->contacts->get( $contact_id ) : null;
@@ -458,7 +633,100 @@ final class Queue {
 			}
 		}
 
-		$dispatch = $this->dispatcher->send(
+		// Final fresh checks immediately before the delivery boundary:
+		// a state change written by another request during rendering must
+		// be seen here, including through the object cache.
+		if ( ! $is_cart_job ) {
+			if ( 'campaign' === $kind ) {
+				$blocked = $this->campaign_gate( $job, $token );
+				if ( $blocked ) {
+					return $blocked;
+				}
+			}
+			if ( ! in_array( $kind, array( 'test', 'consent' ), true ) && $contact_id > 0 ) {
+				$blocked = $this->current_recipient_gate( $job, $token, $contact_id, $recipient );
+				if ( $blocked ) {
+					return $blocked;
+				}
+			} elseif ( $this->suppressions->is_suppressed( $recipient ) ) {
+				$this->jobs->mark_suppressed( (int) $job['id'], $token, 'suppressed_address' );
+
+				return 'suppressed';
+			}
+		} else {
+			// Cart jobs were authorized under the cart lock before rendering;
+			// recheck eligibility read-only now (the lock is already
+			// released, and transport stays outside it). A cart that stopped
+			// being abandoned or changed version during rendering must not
+			// be dispatched. Suppression writes stay token-guarded.
+			$fresh = $this->jobs->get( (int) $job['id'] );
+
+			if ( ! $fresh || EmailJobRepository::STATUS_SENDING !== $fresh['status'] || $token !== (string) $fresh['claim_token'] || EmailJobRepository::PHASE_CLAIMED !== ( $fresh['dispatch_phase'] ?? null ) ) {
+				if ( null !== $budget ) {
+					$budget->stop( 'lock_lost' );
+				}
+
+				return 'skipped';
+			}
+
+			$fresh_contact = (int) $fresh['contact_id'] > 0 ? $this->contacts->get( (int) $fresh['contact_id'] ) : null;
+			$eligible      = Reminder::can_send( $fresh, $fresh_contact );
+
+			if ( true !== $eligible ) {
+				$marked = $this->jobs->mark_suppressed( (int) $job['id'], $token, (string) $eligible );
+
+				if ( $marked ) {
+					$this->record_cart_outcome( $job, 'suppressed', (string) $eligible );
+				}
+
+				return 'suppressed';
+			}
+
+			if ( $is_cart_automation ) {
+				$recipient_reason = $this->recipient_reason( (int) $fresh['contact_id'], (string) $fresh['recipient'], true );
+
+				if ( null !== $recipient_reason ) {
+					$marked = $this->jobs->mark_suppressed( (int) $job['id'], $token, $recipient_reason );
+
+					if ( $marked ) {
+						$this->record_cart_outcome( $job, 'suppressed', $recipient_reason );
+					}
+
+					return 'suppressed';
+				}
+			}
+		}
+
+		// Final gate immediately before the delivery boundary: sending may
+		// have been switched off by another request during rendering.
+		// The row never crossed the boundary, so deferring refunds its
+		// attempt and leaves it queued for a later enabled run.
+		if ( ! $force && ! Settings::fresh_bool( 'email_sending_enabled' ) ) {
+			if ( null !== $budget ) {
+				$budget->stop( 'disabled' );
+			}
+			$this->jobs->defer( (int) $job['id'], $token, 0, 'sending_disabled' );
+
+			return 'deferred';
+		}
+
+		// Cross the boundary atomically: own claim, claimed phase, live
+		// lease. Losing it means another owner or an expired lease won;
+		// never call the transport and stop this run's batch.
+		if ( ! $this->jobs->begin_dispatch( (int) $job['id'], $token ) ) {
+			if ( null !== $budget ) {
+				$budget->stop( 'lock_lost' );
+			}
+
+			return 'skipped';
+		}
+		if ( null !== $budget ) {
+			$budget->record_progress();
+		}
+
+		$transport_started = microtime( true );
+		try {
+			$dispatch = $this->dispatcher->send(
 			array(
 				'to'              => $recipient,
 				'to_name'         => (string) $job['recipient_name'],
@@ -475,6 +743,19 @@ final class Queue {
 				'from_address'    => (string) ( $job['payload']['from_address'] ?? $template['from_address'] ?? '' ),
 			)
 		);
+		} catch ( \Throwable $transport_error ) {
+			// The boundary was crossed, so the outcome is unknown even if
+			// the transport wrapper itself blew up after handoff.
+			$dispatch = array(
+				'ok'         => false,
+				'message_id' => '',
+				'transport'  => 'wp_mail',
+				'error'      => $transport_error->getMessage() ?: 'transport_exception',
+			);
+		}
+		if ( null !== $budget ) {
+			$budget->record_transport( max( 0.0, ( microtime( true ) - $transport_started ) * 1000 ) );
+		}
 
 		if ( $dispatch['ok'] ) {
 			$stored = $this->jobs->mark_accepted(

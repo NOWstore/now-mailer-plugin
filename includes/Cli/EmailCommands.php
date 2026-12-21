@@ -10,6 +10,7 @@ namespace NowCRM\Cli;
 use NowCRM\Email\EmailJobRepository;
 use NowCRM\Email\Queue;
 use NowCRM\Email\SuppressionRepository;
+use NowCRM\Email\WorkerHealth;
 use NowCRM\Privacy\Retention;
 use NowCRM\Support\Settings;
 
@@ -34,6 +35,26 @@ final class EmailCommands {
 		\WP_CLI::line( 'sending_enabled: ' . ( Settings::bool( 'email_sending_enabled' ) ? 'yes' : 'no' ) );
 		\WP_CLI::line( 'transport: ' . Settings::string( 'email_transport' ) );
 		\WP_CLI::line( 'throttle_per_second: ' . Settings::int( 'email_throttle_per_second' ) );
+
+		$health = WorkerHealth::status();
+		$at     = static function ( $timestamp ): string {
+			return null === $timestamp ? '-' : gmdate( 'Y-m-d H:i:s', (int) $timestamp ) . ' UTC';
+		};
+
+		\WP_CLI::line( 'worker_last_success_at: ' . $at( $health['last_success_at'] ) );
+		\WP_CLI::line( 'worker_last_progress_at: ' . $at( $health['last_progress_at'] ) );
+		\WP_CLI::line( 'worker_last_failure_at: ' . $at( $health['last_failure_at'] ) );
+		\WP_CLI::line( 'worker_due: ' . (int) $health['due'] );
+		\WP_CLI::line( 'worker_stalled: ' . ( $health['stalled'] ? 'yes' : 'no' ) );
+		\WP_CLI::line( 'worker_idle: ' . ( $health['idle'] ? 'yes' : 'no' ) );
+		\WP_CLI::line( 'worker_source: ' . ( '' !== $health['source'] ? $health['source'] : '-' ) );
+		\WP_CLI::line( 'worker_stop_reason: ' . ( '' !== $health['reason'] ? $health['reason'] : '-' ) );
+		\WP_CLI::line( 'worker_last_progress_count: ' . (int) $health['progress'] );
+		\WP_CLI::line( 'worker_last_terminal_outcomes: ' . (int) $health['terminal_outcomes'] );
+		\WP_CLI::line( 'worker_delivery_per_minute: ' . ( null === $health['delivery_per_minute'] ? '-' : (string) $health['delivery_per_minute'] ) );
+		\WP_CLI::line( 'worker_per_delivery_ms: ' . ( null === $health['per_delivery_ms'] ? '-' : (string) $health['per_delivery_ms'] ) );
+		\WP_CLI::line( 'worker_last_batch_wait_ms: ' . (int) $health['batch_wait_ms'] );
+		\WP_CLI::line( 'worker_last_batches: ' . (int) $health['batches'] );
 	}
 
 	/**
@@ -55,15 +76,9 @@ final class EmailCommands {
 			return;
 		}
 
-		$queue = new Queue();
-
-		if ( ! Settings::bool( 'email_sending_enabled' ) && isset( $assoc_args['force'] ) ) {
-			Settings::update( array( 'email_sending_enabled' => true ) );
-			$queue->run();
-			Settings::update( array( 'email_sending_enabled' => false ) );
-		} else {
-			$queue->run();
-		}
+		// --force runs one manual batch without opening the site switch,
+		// so it can never trigger a background continuation chain.
+		( new Queue() )->run_once( isset( $assoc_args['force'] ) );
 
 		$this->status();
 	}
@@ -93,7 +108,7 @@ final class EmailCommands {
 			\WP_CLI::error( '此 Job 不存在或狀態不可重試。' );
 		}
 
-		Queue::schedule( 1 );
+		Queue::schedule( 0 );
 		\WP_CLI::success( 'Job 已重新排入佇列。' );
 	}
 

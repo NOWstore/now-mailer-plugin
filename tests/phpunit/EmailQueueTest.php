@@ -12,15 +12,49 @@ use NowCRM\Cart\Automation as CartAutomation;
 use NowCRM\Cart\CartRepository;
 use NowCRM\Campaign\Campaigns;
 use NowCRM\Campaign\RecipientReport;
+use NowCRM\Cli\EmailCommands;
 use NowCRM\Contacts\Status;
 use NowCRM\Email\EmailDispatcher;
 use NowCRM\Email\EmailJobRepository;
 use NowCRM\Email\EmailRenderer;
 use NowCRM\Email\Queue;
 use NowCRM\Email\SuppressionRepository;
+use NowCRM\Email\WorkerBudget;
 use NowCRM\Email\WorkerHealth;
+use NowCRM\Email\WorkerWake;
 use NowCRM\Ses\Processor;
 use NowCRM\Support\Schema;
+use NowCRM\Support\Settings;
+
+if ( ! class_exists( 'WP_CLI' ) ) {
+	/**
+	 * Minimal WP_CLI stand-in: the phpunit bootstrap never loads WP-CLI,
+	 * so CLI command tests record output instead of printing or exiting.
+	 * error() throws, mirroring the real command halting on failure.
+	 */
+	class WP_CLI {
+
+		public static array $messages = array();
+
+		public static function success( $message = '' ): void {
+			self::$messages[] = array( 'success', (string) $message );
+		}
+
+		public static function line( $message = '' ): void {
+			self::$messages[] = array( 'line', (string) $message );
+		}
+
+		public static function warning( $message = '' ): void {
+			self::$messages[] = array( 'warning', (string) $message );
+		}
+
+		public static function error( $message = '' ): void {
+			self::$messages[] = array( 'error', (string) $message );
+
+			throw new RuntimeException( (string) $message );
+		}
+	}
+}
 
 /**
  * @covers \NowCRM\Email\Queue
@@ -69,6 +103,78 @@ final class EmailQueueTest extends NowCrmTestCase {
 		$this->assertIsInt( $id );
 
 		return (int) $id;
+	}
+
+	/**
+	 * Forget which slot this (simulated) request owns, as a fresh PHP
+	 * request would start with no claimed or consumed slot.
+	 */
+	private function reset_worker_wake_request_state(): void {
+		foreach ( array( 'claimed_slot', 'consumed_slot' ) as $property ) {
+			$reflection = new ReflectionProperty( WorkerWake::class, $property );
+			$reflection->setAccessible( true );
+			$reflection->setValue( null, null );
+		}
+	}
+
+	/**
+	 * Remove any pending wake, token and timed worker event.
+	 */
+	private function clear_worker_wake_state(): void {
+		wp_clear_scheduled_hook( Queue::HOOK );
+
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( Queue::HOOK, array(), Queue::GROUP );
+		}
+
+		foreach ( array( WorkerWake::TOKEN_HASH_OPTION, WorkerWake::TOKEN_EXP_OPTION, WorkerWake::TOKEN_SITE_OPTION, WorkerWake::PENDING_OPTION ) as $option ) {
+			delete_option( $option );
+		}
+	}
+
+	/**
+	 * Earliest timed worker wake, whichever scheduler is active.
+	 */
+	private function next_timed_wake(): ?int {
+		if ( function_exists( 'as_next_scheduled_action' ) ) {
+			$next = as_next_scheduled_action( Queue::HOOK, array(), Queue::GROUP );
+
+			if ( is_numeric( $next ) ) {
+				return (int) $next;
+			}
+		}
+
+		$next = wp_next_scheduled( Queue::HOOK );
+
+		return $next ? (int) $next : null;
+	}
+
+	/**
+	 * A second database connection, whose MySQL locks are independent of
+	 * the connection the queue itself runs on.
+	 */
+	private function second_db_connection(): ?\wpdb {
+		global $wpdb;
+
+		$user = defined( 'DB_USER' ) ? DB_USER : (string) ( $wpdb->dbuser ?? '' );
+		$pass = defined( 'DB_PASSWORD' ) ? DB_PASSWORD : (string) ( $wpdb->dbpassword ?? '' );
+		$name = defined( 'DB_NAME' ) ? DB_NAME : (string) ( $wpdb->dbname ?? '' );
+		$host = defined( 'DB_HOST' ) ? DB_HOST : (string) ( $wpdb->dbhost ?? '' );
+
+		if ( '' === $user || '' === $name || '' === $host ) {
+			return null;
+		}
+
+		$other = new \wpdb( $user, $pass, $name, $host );
+		$other->query( 'SELECT 1' );
+
+		if ( ! $other->ready || '' !== (string) $other->last_error ) {
+			$other->close();
+
+			return null;
+		}
+
+		return $other;
 	}
 
 	/**
@@ -688,7 +794,7 @@ final class EmailQueueTest extends NowCrmTestCase {
 		$this->assertSame( array(), get_option( EmailDispatcher::CAPTURE_OPTION, array() ) );
 	}
 
-	public function test_expired_cart_leases_become_unknown_and_are_never_reclaimed(): void {
+	public function test_expired_cart_leases_in_claimed_phase_are_safely_requeued(): void {
 		global $wpdb;
 
 		$this->enable_cart_sending();
@@ -719,12 +825,15 @@ final class EmailQueueTest extends NowCrmTestCase {
 		foreach ( array( $legacy_job, $versioned_job ) as $job_id ) {
 			$job = $this->jobs->get( $job_id );
 
-			$this->assertSame( EmailJobRepository::STATUS_UNKNOWN, $job['status'] );
-			$this->assertSame( 1, $job['attempts'] );
+			// Claimed but never dispatched: requeued, attempt refunded, and
+			// no false reminder bookkeeping was written.
+			$this->assertSame( EmailJobRepository::STATUS_QUEUED, $job['status'] );
+			$this->assertSame( 0, $job['attempts'] );
+			$this->assertNull( $job['dispatch_phase'] );
 			$this->assertFalse( $this->jobs->retry( $job_id ) );
 		}
 
-		$this->assertSame( array(), $this->jobs->claim( 10, 'lease-after' ) );
+		$this->assertCount( 2, $this->jobs->claim( 10, 'lease-after' ) );
 	}
 
 	public function test_cancel_operations_never_overwrite_a_sending_cart_claim(): void {
@@ -1107,6 +1216,439 @@ final class EmailQueueTest extends NowCrmTestCase {
 		$this->assertSame( EmailJobRepository::STATUS_SUPPRESSED, $job['status'] );
 		$this->assertSame( 'not_subscribed', $job['last_error'] );
 		$this->assertSame( array(), get_option( EmailDispatcher::CAPTURE_OPTION, array() ) );
+	}
+
+	public function test_manual_run_once_is_capped_at_the_configured_batch_size(): void {
+		$campaign = $this->make_campaign();
+		$this->activate_campaign( $campaign );
+
+		$ids = array();
+		for ( $i = 0; $i < 51; $i++ ) {
+			$contact = $this->make_contact( array( 'email' => 'continuous-' . $i . '@example.test' ) );
+			$ids[]   = $this->enqueue_job( $campaign, $contact, 'continuous-' . $i . '@example.test' );
+		}
+
+		( new Queue() )->run_once( true );
+
+		// Manual scope is a single configured batch (default 50) regardless.
+		$accepted = 0;
+		foreach ( $ids as $id ) {
+			if ( EmailJobRepository::STATUS_ACCEPTED === $this->jobs->get( $id )['status'] ) {
+				++$accepted;
+			}
+		}
+		$this->assertSame( 50, $accepted );
+	}
+
+	public function test_background_run_drains_all_batches_and_records_source(): void {
+		$campaign = $this->make_campaign();
+		$this->activate_campaign( $campaign );
+
+		$ids = array();
+		for ( $i = 0; $i < 21; $i++ ) {
+			$contact = $this->make_contact( array( 'email' => 'background-' . $i . '@example.test' ) );
+			$ids[]   = $this->enqueue_job( $campaign, $contact, 'background-' . $i . '@example.test' );
+		}
+
+		( new Queue() )->run_background();
+
+		foreach ( $ids as $id ) {
+			$this->assertSame( EmailJobRepository::STATUS_ACCEPTED, $this->jobs->get( $id )['status'] );
+			$this->assertNull( $this->jobs->get( $id )['dispatch_phase'] );
+		}
+
+		$status = WorkerHealth::status();
+		$this->assertSame( 'background', $status['source'] );
+		$this->assertSame( 21, $status['progress'] );
+		$this->assertSame( 21, $status['terminal_outcomes'] );
+		$this->assertGreaterThanOrEqual( 2, $status['batches'] );
+	}
+
+	public function test_cart_eligibility_is_rechecked_after_render_before_dispatch(): void {
+		$this->enable_cart_sending();
+
+		$email   = 'final-recheck@example.test';
+		$contact = $this->make_contact( array( 'email' => $email ) );
+		$cart    = $this->abandoned_cart( $email );
+		$cart_id = (int) $cart['id'];
+		$job_id  = $this->legacy_cart_job( $cart, $contact, $email );
+
+		$rows = $this->jobs->claim( 1, 'final-recheck-claim' );
+		$this->assertCount( 1, $rows );
+
+		// The cart stops being abandoned during rendering — after the
+		// under-lock authorization, before the final recheck. The html-mode
+		// fixture never reaches render_blocks(), so hook the points its
+		// render actually passes: blocks HTML (blocks mode) and the footer
+		// resolution inside wrap() (html mode).
+		$placed = false;
+		$hook   = function ( $value ) use ( &$placed, $cart_id, $email ) {
+			if ( ! $placed ) {
+				$placed = true;
+				$this->place_cod_order( $cart_id, $email );
+			}
+
+			return $value;
+		};
+		add_filter( 'nowcrm_email_blocks_html', $hook );
+		add_filter( 'nowcrm_email_footer_text', $hook );
+
+		try {
+			$result = ( new Queue() )->process_rows( $rows, 'final-recheck-claim' );
+		} finally {
+			remove_filter( 'nowcrm_email_blocks_html', $hook );
+			remove_filter( 'nowcrm_email_footer_text', $hook );
+		}
+
+		$this->assertTrue( $placed );
+		$this->assertSame( 1, $result['suppressed'] );
+		$this->assertSame( 0, $result['accepted'] );
+
+		$job = $this->jobs->get( $job_id );
+		$this->assertSame( EmailJobRepository::STATUS_SUPPRESSED, $job['status'] );
+		$this->assertSame( 'cart_not_abandoned', $job['last_error'] );
+		$this->assertSame( array(), get_option( EmailDispatcher::CAPTURE_OPTION, array() ) );
+		$this->assertSame( 0, (int) ( new CartRepository() )->get( $cart_id )['reminders_sent'] );
+	}
+
+	public function test_manual_run_once_never_schedules_a_continuation(): void {
+		$this->set_settings( array( 'email_batch_size' => 2 ) );
+		$campaign = $this->make_campaign();
+		$this->activate_campaign( $campaign );
+
+		for ( $i = 0; $i < 3; $i++ ) {
+			$contact = $this->make_contact( array( 'email' => 'manual-' . $i . '@example.test' ) );
+			$this->enqueue_job( $campaign, $contact, 'manual-' . $i . '@example.test' );
+		}
+
+		( new Queue() )->run_once();
+
+		$this->assertSame( 2, $this->jobs->campaign_stats( $campaign )['accepted'] );
+		$this->assertSame( 1, $this->jobs->campaign_stats( $campaign )['queued'] );
+		$this->assertEmpty( get_option( WorkerWake::PENDING_OPTION, '' ) );
+		$this->assertFalse( (bool) wp_next_scheduled( Queue::HOOK ) );
+		$this->assertSame( 'manual', WorkerHealth::status()['source'] );
+	}
+
+	public function test_cli_email_retry_wakes_the_worker_immediately(): void {
+		$contact = $this->make_contact( array( 'email' => 'cli-retry-wake@example.test' ) );
+		$job_id  = $this->jobs->enqueue(
+			array(
+				'job_key'    => 'cli-retry-wake',
+				'kind'       => 'custom',
+				'contact_id' => $contact,
+				'recipient'  => 'cli-retry-wake@example.test',
+				'subject'    => 'Fixture',
+			)
+		);
+
+		$this->assertIsInt( $job_id );
+
+		$claim = 'cli-retry-wake-claim';
+		$rows  = $this->jobs->claim( 1, $claim );
+
+		$this->assertNotEmpty( $rows );
+		$this->assertSame( (int) $job_id, (int) $rows[0]['id'] );
+		$this->assertTrue( $this->jobs->mark_failed( (int) $job_id, $claim, 'connect failed', false ) );
+
+		$this->clear_worker_wake_state();
+		$this->reset_worker_wake_request_state();
+
+		$http_calls = 0;
+		$blocking   = null;
+		$http       = function ( $pre, $args ) use ( &$http_calls, &$blocking ) {
+			++$http_calls;
+			$blocking = $args['blocking'] ?? null;
+
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'cookies'  => array(),
+			);
+		};
+		add_filter( 'pre_http_request', $http, 10, 3 );
+
+		try {
+			( new EmailCommands() )->retry( array( $job_id ) );
+		} finally {
+			remove_filter( 'pre_http_request', $http, 10 );
+		}
+
+		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $this->jobs->get( (int) $job_id )['status'] );
+		$this->assertSame( 1, $http_calls, 'A CLI retry that requeued a job must fire one immediate loopback wake.' );
+		$this->assertFalse( $blocking );
+		$this->assertGreaterThan( time(), (int) get_option( WorkerWake::PENDING_OPTION, 0 ) );
+
+		$this->clear_worker_wake_state();
+		$this->reset_worker_wake_request_state();
+	}
+
+	public function test_begin_dispatch_loss_blocks_the_transport(): void {
+		global $wpdb;
+		$campaign = $this->make_campaign();
+		$this->activate_campaign( $campaign );
+		$contact = $this->make_contact();
+		$job_id  = $this->enqueue_job( $campaign, $contact, $this->contacts->get( $contact )['email'] );
+
+		$rows = $this->jobs->claim( 1, 'owner-a' );
+		$wpdb->update(
+			Schema::table( 'email_jobs' ),
+			array( 'lease_expires_at' => gmdate( 'Y-m-d H:i:s', time() - 60 ) ),
+			array( 'id' => $job_id )
+		);
+
+		$result = ( new Queue() )->process_rows( $rows, 'owner-a' );
+
+		$this->assertSame( 1, $result['skipped'] );
+		$this->assertSame( 0, $result['accepted'] );
+		$this->assertSame( array(), get_option( EmailDispatcher::CAPTURE_OPTION, array() ) );
+		$this->assertSame( EmailJobRepository::STATUS_SENDING, $this->jobs->get( $job_id )['status'] );
+	}
+
+	public function test_throttle_slot_is_persisted_for_the_next_request(): void {
+		$budget = new WorkerBudget( 'manual' );
+		$budget->reserve_slot();
+
+		$stored = (float) get_option( WorkerBudget::NEXT_SEND_OPTION, 0 );
+		$this->assertGreaterThan( 0.0, $stored );
+
+		$next = new WorkerBudget( 'background' );
+		$this->assertGreaterThanOrEqual( $stored, $next->next_send_at() );
+	}
+
+	public function test_sending_disabled_mid_batch_defers_the_rest_without_a_wake(): void {
+		global $wpdb;
+
+		$this->clear_worker_wake_state();
+
+		$campaign = $this->make_campaign();
+		$this->activate_campaign( $campaign );
+
+		$ids = array();
+		for ( $i = 0; $i < 3; $i++ ) {
+			$contact = $this->make_contact( array( 'email' => 'mid-disable-' . $i . '@example.test' ) );
+			$ids[]   = $this->enqueue_job( $campaign, $contact, 'mid-disable-' . $i . '@example.test' );
+		}
+
+		// Another request switches sending off in the database while this
+		// request's options cache still holds the enabled value.
+		$stale   = get_option( Settings::OPTION, array() );
+		$applied = false;
+		$disable = function () use ( $wpdb, $stale, &$applied ) {
+			if ( $applied ) {
+				return;
+			}
+			$applied = true;
+
+			$stored = is_array( $stale ) ? $stale : array();
+			$stored['email_sending_enabled'] = false;
+			$wpdb->update(
+				$wpdb->options,
+				array( 'option_value' => maybe_serialize( $stored ) ),
+				array( 'option_name' => Settings::OPTION )
+			);
+			wp_cache_set( Settings::OPTION, $stale, 'options' );
+		};
+		add_action( 'nowcrm_email_accepted', $disable );
+
+		try {
+			( new Queue() )->run();
+		} finally {
+			remove_action( 'nowcrm_email_accepted', $disable );
+		}
+
+		$this->assertTrue( $applied, 'The mid-batch disable hook never ran.' );
+		$this->assertCount( 1, (array) get_option( EmailDispatcher::CAPTURE_OPTION, array() ) );
+
+		$first = $this->jobs->get( $ids[0] );
+		$this->assertSame( EmailJobRepository::STATUS_ACCEPTED, $first['status'] );
+		$this->assertSame( 1, $first['attempts'] );
+
+		foreach ( array_slice( $ids, 1 ) as $id ) {
+			$job = $this->jobs->get( $id );
+			$this->assertSame( EmailJobRepository::STATUS_QUEUED, $job['status'] );
+			$this->assertSame( 0, $job['attempts'] );
+			$this->assertSame( 'sending_disabled', $job['last_error'] );
+			$this->assertNull( $job['claim_token'] );
+			$this->assertNull( $job['dispatch_phase'] );
+			$this->assertSame( '', $job['ses_correlation'] );
+		}
+
+		$this->assertSame( 'disabled', WorkerHealth::status()['reason'] );
+		$this->assertEmpty( get_option( WorkerWake::PENDING_OPTION, '' ) );
+		$this->assertNull( $this->next_timed_wake() );
+	}
+
+	public function test_force_run_once_bypasses_the_sending_gate(): void {
+		$campaign = $this->make_campaign();
+		$this->activate_campaign( $campaign );
+		$contact = $this->make_contact();
+		$job_id  = $this->enqueue_job( $campaign, $contact, $this->contacts->get( $contact )['email'] );
+
+		$this->set_settings( array( 'email_sending_enabled' => false ) );
+
+		( new Queue() )->run_once( true );
+
+		$this->assertSame( EmailJobRepository::STATUS_ACCEPTED, $this->jobs->get( $job_id )['status'] );
+		$this->assertCount( 1, (array) get_option( EmailDispatcher::CAPTURE_OPTION, array() ) );
+	}
+
+	public function test_all_deferred_batch_stops_after_one_batch_with_no_progress(): void {
+		global $wpdb;
+
+		$this->enable_cart_sending();
+
+		$email   = 'all-deferred@example.test';
+		$contact = $this->make_contact( array( 'email' => $email ) );
+		$cart    = $this->abandoned_cart( $email );
+		$job_id  = $this->legacy_cart_job( $cart, $contact, $email );
+
+		$other = $this->second_db_connection();
+		if ( null === $other ) {
+			$this->markTestSkipped( 'A second database connection is unavailable for the cart lock.' );
+		}
+
+		$key   = 'nowcrm-cart-' . (int) $cart['id'] . '-' . md5( DB_NAME . ':' . $wpdb->prefix );
+		$owned = $other->get_var( $other->prepare( 'SELECT GET_LOCK(%s, 0)', $key ) );
+
+		if ( '1' !== (string) $owned ) {
+			$other->close();
+			$this->markTestSkipped( 'Could not hold the cart lock on the second connection.' );
+		}
+
+		try {
+			( new Queue() )->run();
+		} finally {
+			$other->get_var( $other->prepare( 'SELECT RELEASE_LOCK(%s)', $key ) );
+			$other->close();
+		}
+
+		$job = $this->jobs->get( $job_id );
+		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $job['status'] );
+		$this->assertSame( 0, $job['attempts'] );
+		$this->assertSame( 'cart_locked', $job['last_error'] );
+
+		$status = WorkerHealth::status();
+		$this->assertSame( 1, $status['batches'] );
+		$this->assertSame( 'no_progress', $status['reason'] );
+	}
+
+	public function test_lock_contention_exits_without_backoff_or_wake_changes(): void {
+		global $wpdb;
+
+		$this->clear_worker_wake_state();
+		WorkerWake::schedule( 300 );
+		update_option( WorkerWake::PENDING_OPTION, time() + 120, false );
+
+		$pending_before = (int) get_option( WorkerWake::PENDING_OPTION, 0 );
+		$timed_before   = $this->next_timed_wake();
+		$this->assertNotNull( $timed_before );
+		$this->assertGreaterThanOrEqual( time() + 295, $timed_before );
+
+		$metrics_before = (array) get_option( WorkerHealth::METRICS_OPTION, array() );
+		$ticks_before   = (int) ( $metrics_before['ticks'] ?? 0 );
+
+		$job_id = $this->jobs->enqueue(
+			array(
+				'job_key'   => 'lock-contention',
+				'kind'      => 'custom',
+				'recipient' => 'lock-contention@example.test',
+				'subject'   => 'Fixture',
+			)
+		);
+		$this->assertIsInt( $job_id );
+
+		$other = $this->second_db_connection();
+		if ( null === $other ) {
+			$this->markTestSkipped( 'A second database connection is unavailable for the queue lock.' );
+		}
+
+		$key   = 'nowcrm-queue-' . md5( DB_NAME . ':' . $wpdb->prefix );
+		$owned = $other->get_var( $other->prepare( 'SELECT GET_LOCK(%s, 0)', $key ) );
+
+		if ( '1' !== (string) $owned ) {
+			$other->close();
+			$this->markTestSkipped( 'Could not hold the queue lock on the second connection.' );
+		}
+
+		try {
+			( new Queue() )->run();
+		} finally {
+			$other->get_var( $other->prepare( 'SELECT RELEASE_LOCK(%s)', $key ) );
+			$other->close();
+		}
+
+		$this->assertSame( $pending_before, (int) get_option( WorkerWake::PENDING_OPTION, 0 ) );
+		$this->assertSame( $timed_before, $this->next_timed_wake() );
+
+		$metrics_after = (array) get_option( WorkerHealth::METRICS_OPTION, array() );
+		$this->assertSame( $ticks_before, (int) ( $metrics_after['ticks'] ?? 0 ) );
+
+		$job = $this->jobs->get( (int) $job_id );
+		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $job['status'] );
+		$this->assertSame( 0, $job['attempts'] );
+	}
+
+	public function test_work_inserted_before_unlock_is_woken_by_the_recheck(): void {
+		$this->clear_worker_wake_state();
+
+		$http_calls = 0;
+		$http       = function ( $pre ) use ( &$http_calls ) {
+			++$http_calls;
+
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'cookies'  => array(),
+			);
+		};
+		add_filter( 'pre_http_request', $http, 10, 3 );
+
+		// WorkerHealth::record() runs after the in-lock due check. Insert
+		// due work there: only the post-unlock recheck can still wake it.
+		// The metrics option may not exist yet in this test's database, in
+		// which case update_option() takes the add path and fires
+		// added_option instead of updated_option.
+		$inserted = false;
+		$job_id   = null;
+		$insert   = function ( $option ) use ( &$inserted, &$job_id ) {
+			if ( $inserted || WorkerHealth::METRICS_OPTION !== $option ) {
+				return;
+			}
+			$inserted = true;
+			$job_id   = $this->jobs->enqueue(
+				array(
+					'job_key'   => 'inserted-before-unlock',
+					'kind'      => 'custom',
+					'recipient' => 'inserted-before-unlock@example.test',
+					'subject'   => 'Fixture',
+				)
+			);
+		};
+		add_action( 'added_option', $insert, 10, 2 );
+		add_action( 'updated_option', $insert, 10, 3 );
+
+		try {
+			( new Queue() )->run();
+		} finally {
+			remove_action( 'added_option', $insert );
+			remove_action( 'updated_option', $insert );
+			remove_filter( 'pre_http_request', $http, 10 );
+		}
+
+		$this->assertTrue( $inserted, 'The insertion hook never ran.' );
+		$this->assertIsInt( $job_id );
+		$this->assertSame( 1, $http_calls );
+		$this->assertNotEmpty( (int) get_option( WorkerWake::PENDING_OPTION, 0 ) );
+		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $this->jobs->get( (int) $job_id )['status'] );
 	}
 
 	public function test_claim_sql_failure_does_not_record_worker_success(): void {

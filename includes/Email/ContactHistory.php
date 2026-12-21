@@ -538,7 +538,7 @@ final class ContactHistory {
 			return $result;
 		}
 
-		Queue::schedule( 1 );
+		Queue::schedule( 0 );
 
 		return (int) $result;
 	}

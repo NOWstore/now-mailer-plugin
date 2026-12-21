@@ -41,7 +41,7 @@ declare global {
 
 type State = 'scheduled' | 'sending' | 'paused' | 'sent' | 'cancelled';
 type Base = { title: string; status_label: string; sending_enabled: boolean; tracking_enabled: boolean };
-type Editing = Base & { state: 'draft'; draft: Draft; revision: string; lists: Term[]; tags: Term[]; segments: Segment[]; advanced?: AdvancedCatalog | null; templates?: TemplateOption[] };
+type Editing = Base & { state: 'draft'; draft: Draft; revision: string; lists: Term[]; tags: Term[]; segments: Segment[]; advanced?: AdvancedCatalog | null; templates?: TemplateOption[]; audience_error?: string };
 type VariantStats = { subject: string; accepted: number; opened: number; clicked: number; unsubscribed: number };
 type Report = Base & {
 	state: State;
@@ -170,13 +170,13 @@ function fetchRecipientOptions( field: string, search: string, selected: string[
 	} );
 }
 
-function fetchReportRecipients( params: { filter: string; link: string; search: string; page: number } ) {
+function fetchReportRecipients( params: { filter: string; link: string; search: string; page: number }, signal: AbortSignal ) {
 	return request< ReportRecipientPage >( '/report-recipients', 'GET', undefined, {
 		filter: params.filter,
 		link: params.link,
 		search: params.search,
 		page: String( params.page ),
-	} );
+	}, signal );
 }
 
 function runReportAction( data: Record< string, unknown > ) {
@@ -206,6 +206,10 @@ function WorkspaceApp() {
 	const timed = timing !== 'now';
 	const [ confirmReady, setConfirmReady ] = useState( false );
 	const [ templates, setTemplates ] = useState< TemplateOption[] >( [] );
+	const [ catalog, setCatalog ] = useState< AdvancedCatalog | null >( null );
+	const [ saveError, setSaveError ] = useState( '' );
+	const [ scheduleError, setScheduleError ] = useState( '' );
+	const [ scheduleNotice, setScheduleNotice ] = useState( '' );
 	const [ templateId, setTemplateId ] = useState( 0 );
 	const [ recurring, setRecurring ] = useState< RecurringPayload | null >( null );
 	const selectedTemplate = templates.find( ( template ) => template.id === templateId ) ?? null;
@@ -226,13 +230,23 @@ function WorkspaceApp() {
 			: null;
 	const previewSeq = useRef( 0 );
 	const editVersion = useRef( 0 );
-	const pendingSave = useRef< Promise< Workspace | null > | null >( null );
+	const audienceEdit = useRef( 0 );
+	const pendingSave = useRef< Promise< { saved: Editing; version: number } > | null >( null );
 	const autosaveFailed = useRef( false );
 
-	const accept = ( next: Workspace ) => {
+	const accept = ( next: Workspace, audience?: Audience ) => {
 		setData( next );
+		setSaveError( '' );
 		if ( next.state === 'draft' ) {
-			setDraft( next.draft );
+			// A reopened incomplete draft must not present the last valid
+			// recipients as the user's current choice.
+			if ( ! audience && next.audience_error ) {
+				audience = { scope: 'rules', include: [], exclude: [] };
+			}
+			setDraft( audience ? { ...next.draft, audience } : next.draft );
+			if ( next.advanced !== undefined ) {
+				setCatalog( next.advanced );
+			}
 			if ( next.templates ) {
 				setTemplates( next.templates );
 			}
@@ -253,7 +267,9 @@ function WorkspaceApp() {
 			return;
 		}
 
-		request< RecurringPayload >( '/recurring' ).then( setRecurring ).catch( showError );
+		request< RecurringPayload >( '/recurring' ).then( setRecurring ).catch( ( reason ) => {
+			setScheduleError( messageOf( reason ) || __( '無法載入排程。', 'now-mailer' ) );
+		} );
 	}, [] );
 
 	useEffect( () => {
@@ -309,7 +325,7 @@ function WorkspaceApp() {
 					setFrameState( state );
 					if ( state.dirty ) {
 						autosaveFailed.current = false;
-						setAutosaveState( 'idle' );
+						setAutosaveState( ( state ) => state === 'saving' ? state : 'idle' );
 					}
 				} );
 				unsubscribeTemplate = bridge.subscribeTemplatePicker( () => {
@@ -338,14 +354,15 @@ function WorkspaceApp() {
 		};
 	}, [ frameLoads, frameKey, step, draft?.mode ] );
 
+	const audienceError = data?.state === 'draft' ? data.audience_error : undefined;
 	useEffect( () => {
-		if ( ! dirty ) {
+		if ( ! dirty && ! ( audienceError && audienceEdit.current ) && ! frameState.dirty ) {
 			return;
 		}
 		const protect = ( event: BeforeUnloadEvent ) => { event.preventDefault(); event.returnValue = ''; };
 		window.addEventListener( 'beforeunload', protect );
 		return () => window.removeEventListener( 'beforeunload', protect );
-	}, [ dirty ] );
+	}, [ dirty, audienceError, frameState.dirty ] );
 
 	const perform = async ( operation: () => Promise< void > ) => {
 		setBusy( true );
@@ -362,8 +379,13 @@ function WorkspaceApp() {
 
 	const edit = < K extends keyof Draft >( field: K, value: Draft[ K ] ) => {
 		editVersion.current += 1;
+		if ( field === 'audience' ) {
+			audienceEdit.current = editVersion.current;
+		}
 		autosaveFailed.current = false;
-		setAutosaveState( 'idle' );
+		// Keep the timer disarmed until the in-flight write settles, even
+		// when the server returns the same revision after a partial save.
+		setAutosaveState( ( state ) => state === 'saving' ? state : 'idle' );
 		setDraft( ( previous ) => previous ? { ...previous, [ field ]: value } : previous );
 		setDirty( true );
 		setReview( null );
@@ -397,127 +419,141 @@ function WorkspaceApp() {
 		return { blocks: frameDirty ? captured : draft.blocks, captured, dirty: frameDirty, design: bridge.design() };
 	};
 
-	const save = async (): Promise< Workspace | null > => {
-		if ( pendingSave.current ) {
-			return pendingSave.current;
+	// One revision writer. A foreground action joining an autosave must also
+	// flush edits made after that write started before using its revision.
+	const save = async ( allowIncomplete = false, mode?: Draft[ 'mode' ] ): Promise< Workspace | null > => {
+		if ( data?.state !== 'draft' || ! draft ) {
+			return data;
 		}
 
-		const run = async (): Promise< Workspace | null > => {
-			if ( data?.state !== 'draft' || ! draft ) {
-				return data;
+		let current = data;
+		let changed = dirty;
+		let submitted = draft;
+		if ( pendingSave.current ) {
+			const { saved, version } = await pendingSave.current;
+			current = saved;
+			changed = version !== editVersion.current;
+			submitted = changed ? { ...draft, blocks: saved.draft.blocks } : { ...saved.draft, audience: draft.audience };
+		}
+
+		const bridge = draft.mode === 'blocks' && frameRef.current !== null ? bridgeRef.current : null;
+		const frame = draft.mode === 'blocks' && frameRef.current !== null ? editableBlocks( current.revision ) : null;
+		if ( changed || frame?.dirty || mode ) {
+			if ( frame ) {
+				submitted = { ...submitted, blocks: frame.dirty ? frame.blocks : submitted.blocks, design: frame.design };
 			}
-
-			let submitted: Draft = draft;
-			let bridge = bridgeRef.current;
-			let frameDirty = false;
-			let frameResolved = false;
-			let captured = '';
-			let capturedDesign: EmailDesign | null = null;
-
-			if ( draft.mode === 'blocks' && frameRef.current !== null ) {
-				const resolved = editableBlocks( data.revision );
-				submitted = { ...draft, blocks: resolved.blocks, design: resolved.design };
-				frameDirty = resolved.dirty;
-				frameResolved = true;
-				captured = resolved.captured;
-				capturedDesign = resolved.design;
-			} else {
-				bridge = null;
-			}
-
-			if ( ! dirty && ! frameDirty ) {
-				return data;
+			if ( mode ) {
+				submitted = { ...submitted, mode };
 			}
 
 			const version = editVersion.current;
-			const next = await request< Workspace >( '', 'PUT', { draft: submitted, revision: data.revision } );
-
-			if ( bridge && frameResolved && capturedDesign && next.state === 'draft' && submitted.mode === 'blocks' ) {
-				// Compare the frame against what it actually serialized, not the
-				// persisted markup, and keep its revision in sync.
-				bridge.markSaved( next.revision, captured, capturedDesign );
-			}
-
-			const frameStillDirty = !! ( bridge && frameResolved && bridge.isDirty() );
-			if ( version === editVersion.current && ! frameStillDirty ) {
-				accept( next );
-			} else if ( next.state === 'draft' ) {
-				// Do not clobber text or block edits made while the write was in
-				// flight. The next save (manual or autosave) flushes them.
-				setData( next );
-				if ( next.templates ) {
-					setTemplates( next.templates );
-				}
-				setDraft( ( previous ) => previous ? {
-					...previous,
-					...( submitted.mode === 'blocks' ? { blocks: submitted.blocks, design: submitted.design } : {} ),
-				} : next.draft );
-				setDirty( true );
-			} else {
-				accept( next );
-			}
-
-			return next;
-		};
-
-		const promise = run();
-		pendingSave.current = promise;
-		try {
-			return await promise;
-		} finally {
-			if ( pendingSave.current === promise ) {
+			const write = request< Editing >( '', 'PUT', {
+				draft: submitted,
+				revision: current.revision,
+				allow_partial: true,
+				audience_edited: audienceEdit.current !== 0,
+			} )
+				.then( ( saved ) => {
+					if ( ! saved.audience_error && audienceEdit.current <= version ) {
+						audienceEdit.current = 0;
+					}
+					if ( bridge && frame ) {
+						bridge.markSaved( saved.revision, frame.captured, frame.design );
+					}
+					// Keep the editable audience (including inactive scopes) distinct
+					// from server normalization. Only user edits invalidate estimates.
+					if ( version === editVersion.current && ! bridge?.isDirty() ) {
+						accept( saved, submitted.audience );
+					} else {
+						setData( saved );
+						setDirty( true );
+						setSaveError( '' );
+						if ( frame ) {
+							setDraft( ( previous ) => previous && { ...previous, blocks: saved.draft.blocks } );
+						}
+					}
+					return { saved, version };
+				} );
+			pendingSave.current = write;
+			try {
+				current = ( await write ).saved;
+			} finally {
 				pendingSave.current = null;
 			}
 		}
+
+		if ( current.audience_error && ! allowIncomplete ) {
+			throw new Error( __( '請先修正收件人條件，再執行此操作。', 'now-mailer' ) );
+		}
+		return current;
 	};
 
 	useEffect( () => {
-		if ( busy || data?.state !== 'draft' || ! draft || ( ! dirty && ! frameState.dirty ) ) {
+		if ( busy || autosaveState === 'saving' || data?.state !== 'draft' || ! draft || ( ! dirty && ! frameState.dirty ) ) {
 			return;
 		}
 
-		const autosaveNow = () => {
-			if ( pendingSave.current || busy ) {
+		const autosaveNow = async () => {
+			if ( pendingSave.current ) {
 				return;
 			}
+			const version = editVersion.current;
 			setAutosaveState( 'saving' );
-			void perform( async () => {
-				try {
-					await save();
-					autosaveFailed.current = false;
-					setAutosaveState( 'saved' );
-				} catch ( reason ) {
-					autosaveFailed.current = true;
-					setAutosaveState( 'idle' );
-					throw reason;
-				}
-			} );
+			try {
+				const saved = await save( true );
+				autosaveFailed.current = false;
+				const complete = saved?.state === 'draft' && ! saved.audience_error && version === editVersion.current && ! bridgeRef.current?.isDirty();
+				setAutosaveState( complete ? 'saved' : 'idle' );
+			} catch ( reason ) {
+				autosaveFailed.current = true;
+				setAutosaveState( 'idle' );
+				setSaveError( messageOf( reason ) || __( '自動儲存失敗，請再試一次。', 'now-mailer' ) );
+			}
 		};
 
-		// FluentCRM waits five seconds after a change, then forces one write
-		// per minute while edits remain. A failed write backs off to a minute
-		// instead of hammering a broken connection.
 		const timer = window.setTimeout( autosaveNow, autosaveFailed.current ? 60000 : 5000 );
-		const interval = window.setInterval( autosaveNow, 60000 );
-		return () => {
-			window.clearTimeout( timer );
-			window.clearInterval( interval );
-		};
-	}, [ dirty, frameState.dirty, busy, data?.state, data?.state === 'draft' ? data.revision : '', draft ] );
+		return () => window.clearTimeout( timer );
+	}, [ dirty, frameState.dirty, busy, data?.state, data?.state === 'draft' ? data.revision : '', draft, autosaveState ] );
+
+	const scheduleRevision = () => recurring?.schedule_revision ?? recurring?.recurring.schedule_revision ?? '';
 
 	const saveSchedule = ( values: ScheduleValues ) => void perform( async () => {
-		setRecurring( await request< RecurringPayload >( '/recurring', 'PUT', values ) );
-		setNotice( __( '已儲存排程。', 'now-mailer' ) );
+		setScheduleError( '' );
+		setScheduleNotice( '' );
+		try {
+			const current = await save();
+			if ( current?.state !== 'draft' ) {
+				return;
+			}
+			setRecurring( await request< RecurringPayload >( '/recurring', 'PUT', {
+				...values,
+				revision: current.revision,
+				schedule_revision: scheduleRevision(),
+			} ) );
+			setScheduleNotice( __( '已儲存排程。', 'now-mailer' ) );
+		} catch ( reason ) {
+			setScheduleError( messageOf( reason ) || __( '無法儲存排程。', 'now-mailer' ) );
+		}
 	} );
 
 	const recurringAction = ( op: ScheduleAction ) => void perform( async () => {
+		setScheduleError( '' );
+		setScheduleNotice( '' );
 		// Activation and child generation use the stored content, so flush
 		// pending edits first instead of acting on the previous revision.
+		const action: { op: ScheduleAction; revision?: string; schedule_revision: string } = {
+			op,
+			schedule_revision: scheduleRevision(),
+		};
 		if ( op === 'resume' || op === 'generate' ) {
-			await save();
+			const current = await save();
+			if ( current?.state !== 'draft' ) {
+				return;
+			}
+			action.revision = current.revision;
 		}
 
-		setRecurring( await request< RecurringPayload >( '/recurring', 'POST', { op } ) );
+		setRecurring( await request< RecurringPayload >( '/recurring', 'POST', action ) );
 		setNotice(
 			op === 'generate'
 				? __( '已產生這一期的子電子報。', 'now-mailer' )
@@ -552,7 +588,7 @@ function WorkspaceApp() {
 	const loadReview = ( current: Editing ) => request< Review >( '/review', 'GET', undefined, { revision: current.revision } );
 
 	const goTo = ( next: number ) => void perform( async () => {
-		const current = await save();
+		const current = await save( config.recurring || next !== 3 );
 		if ( ! config.recurring && next === 3 && current?.state === 'draft' ) {
 			setReview( await loadReview( current ) );
 		}
@@ -565,14 +601,7 @@ function WorkspaceApp() {
 			return;
 		}
 
-		if ( draft.mode === 'blocks' ) {
-			const { blocks, design } = editableBlocks( data.revision );
-			// Persist the current blocks, design, and the new mode in one guarded write.
-			accept( await request< Workspace >( '', 'PUT', { draft: { ...draft, blocks, design, mode }, revision: data.revision } ) );
-			return;
-		}
-
-		accept( await request< Workspace >( '', 'PUT', { draft: { ...draft, mode }, revision: data.revision } ) );
+		await save( true, mode );
 	} );
 
 	const closePreview = () => {
@@ -651,7 +680,7 @@ function WorkspaceApp() {
 		if ( ! current || current.state !== 'draft' ) {
 			return;
 		}
-		accept( await request< Workspace >( '', 'POST', { template_id: selectedTemplate.id, revision: current.revision } ) );
+		accept( await request< Workspace >( '', 'POST', { template_id: selectedTemplate.id, revision: current.revision } ), draft?.audience );
 		// The applied template replaces the source body, so the frame must read
 		// the stored campaign again.
 		setFrameKey( ( value ) => value + 1 );
@@ -730,7 +759,10 @@ function WorkspaceApp() {
 					} ) }>{ __( '複製電子報', 'now-mailer' ) }</button> }
 				</div>
 			</header>
-			{ ! dialog && ! ( config.recurring && step === 1 ) && feedback }
+			{ ! dialog && feedback }
+			{ saveError && <p className="nowcrm-workspace__message" role="alert">{ saveError }</p> }
+			{ audienceError && <p className="nowcrm-workspace__message" role="alert">{ sprintf( __( '收件人條件尚未儲存：%s', 'now-mailer' ), audienceError ) }</p> }
+			{ ! recurring && scheduleError && <p role="alert">{ scheduleError }</p> }
 			{ ! config.recurring && ! data.sending_enabled && <p className="nowcrm-workspace__message" role="status">{ __( 'NOW Mailer 寄送已關閉。請到設定開啟後再寄送。', 'now-mailer' ) }</p> }
 			{ data.state === 'draft' && draft ? (
 				<>
@@ -745,8 +777,8 @@ function WorkspaceApp() {
 								<ScheduleSection
 									data={ recurring }
 									busy={ busy }
-									error={ error }
-									notice={ notice }
+									error={ scheduleError }
+									notice={ scheduleNotice }
 									actions={ config.recurringActions }
 									onSave={ saveSchedule }
 									onAction={ recurringAction }
@@ -784,13 +816,13 @@ function WorkspaceApp() {
 						) }
 						{ step === 1 && ( config.recurring ? (
 							<>
-								{ ! recurring && <section className="nowcrm-workspace__panel"><p role="status">{ __( '正在載入排程…', 'now-mailer' ) }</p></section> }
+								{ ! recurring && ! scheduleError && <section className="nowcrm-workspace__panel"><p role="status">{ __( '正在載入排程…', 'now-mailer' ) }</p></section> }
 								<RecipientStep
 									audience={ draft.audience }
 									lists={ data.lists }
 									tags={ data.tags }
 									segments={ data.segments }
-									catalog={ data.advanced ?? null }
+									catalog={ catalog }
 									busy={ busy }
 									onChange={ ( value ) => edit( 'audience', value ) }
 									fetchRecipients={ fetchRecipients }
@@ -808,7 +840,7 @@ function WorkspaceApp() {
 								lists={ data.lists }
 								tags={ data.tags }
 								segments={ data.segments }
-								catalog={ data.advanced ?? null }
+								catalog={ catalog }
 								busy={ busy }
 								onChange={ ( value ) => edit( 'audience', value ) }
 								fetchRecipients={ fetchRecipients }
@@ -986,27 +1018,36 @@ function RecipientReportPanel( { data }: { data: Report } ) {
 	const [ feedback, setFeedback ] = useState( '' );
 	const [ error, setError ] = useState( '' );
 
-	const load = ( nextPage = page ) => {
-		setLoading( true );
-		setError( '' );
-		fetchReportRecipients( { filter, link, search, page: nextPage } )
-			.then( ( next ) => {
-				setResult( next );
-				setSelected( [] );
-				if ( tagId === 0 && next.tags.length ) {
-					setTagId( Number( next.tags[ 0 ].id ) );
-				}
-			} )
-			.catch( ( reason: unknown ) => setError( messageOf( reason ) || __( '無法載入收件人。', 'now-mailer' ) ) )
-			.finally( () => setLoading( false ) );
-	};
+	const [ refresh, setRefresh ] = useState( 0 );
+	const [ queryError, setQueryError ] = useState( '' );
 
 	useEffect( () => {
-		load( page );
-	}, [ page, filter, link, search ] ); // eslint-disable-line react-hooks/exhaustive-deps
+		const controller = new AbortController();
+		const { signal } = controller;
+		setLoading( true );
+		setQueryError( '' );
+		setSelected( [] );
+		setAllMatching( false );
+		setConfirmAction( null );
+		fetchReportRecipients( { filter, link, search, page }, signal )
+			.then( ( next ) => {
+				if ( signal.aborted ) return;
+				setResult( next );
+				setTagId( ( previous ) => previous || Number( next.tags[ 0 ]?.id ?? 0 ) );
+			} )
+			.catch( ( reason: unknown ) => {
+				if ( ! signal.aborted ) {
+					setQueryError( messageOf( reason ) || __( '無法載入收件人。', 'now-mailer' ) );
+				}
+			} )
+			.finally( () => {
+				if ( ! signal.aborted ) setLoading( false );
+			} );
+		return () => controller.abort();
+	}, [ page, filter, link, search, refresh ] );
 
 	const counts = result?.counts ?? {};
-	const rows = result?.items ?? [];
+	const rows = loading || queryError ? [] : result?.items ?? [];
 	const pageIds = rows.map( ( row ) => row.id );
 	const selectedRows = rows.filter( ( row ) => selected.includes( row.id ) );
 	const totalSelected = allMatching ? ( result?.total ?? 0 ) : selected.length;
@@ -1086,7 +1127,7 @@ function RecipientReportPanel( { data }: { data: Report } ) {
 			setConfirmAction( null );
 			setSelected( [] );
 			setAllMatching( false );
-			load( page );
+			setRefresh( ( value ) => value + 1 );
 		} catch ( reason: unknown ) {
 			setError( messageOf( reason ) || __( '批次操作失敗。', 'now-mailer' ) );
 		} finally {
@@ -1118,8 +1159,9 @@ function RecipientReportPanel( { data }: { data: Report } ) {
 			<p className="description">{ __( '依原始寄送紀錄篩選與批次操作；不會重新執行受眾條件。', 'now-mailer' ) }</p>
 			{ error && <p className="nowcrm-workspace__error" role="alert">{ error }</p> }
 			{ feedback && <p role="status">{ feedback }</p> }
+			{ queryError && <p className="nowcrm-workspace__error" role="alert">{ queryError }</p> }
 
-			<div className="nowcrm-report-recipients__filters">
+			<div className="nowcrm-report-recipients__filters" inert={ running }>
 				<label>
 					<span>{ __( '篩選', 'now-mailer' ) }</span>
 					<select value={ filter } onChange={ ( event ) => { setFilter( event.target.value ); setPage( 1 ); setAllMatching( false ); } }>
@@ -1176,7 +1218,7 @@ function RecipientReportPanel( { data }: { data: Report } ) {
 				</form>
 			</div>
 
-			<div className="nowcrm-report-recipients__bulk">
+			<div className="nowcrm-report-recipients__bulk" inert={ loading || !! queryError || running }>
 				<label>
 					<input type="checkbox" checked={ allMatching } onChange={ ( event ) => { setAllMatching( event.target.checked ); setSelected( [] ); } } />
 					{ __( '選取全部符合條件的收件人', 'now-mailer' ) }
@@ -1205,7 +1247,7 @@ function RecipientReportPanel( { data }: { data: Report } ) {
 				<button type="button" className="button" disabled={ ! canTag || running } onClick={ () => setConfirmAction( 'add_tag' ) }>{ __( '加入標籤', 'now-mailer' ) }</button>
 				<button type="button" className="button" disabled={ ! canTag || running } onClick={ () => setConfirmAction( 'remove_tag' ) }>{ __( '移除標籤', 'now-mailer' ) }</button>
 				<button type="button" className="button" disabled={ ! canRetry || running } onClick={ () => setConfirmAction( 'retry' ) }>{ __( '重試失敗郵件', 'now-mailer' ) }</button>
-				<button type="button" className="button" disabled={ loading || running } onClick={ () => load( page ) }>{ __( '重新整理', 'now-mailer' ) }</button>
+				<button type="button" className="button" disabled={ loading || running } onClick={ () => setRefresh( ( value ) => value + 1 ) }>{ __( '重新整理', 'now-mailer' ) }</button>
 			</div>
 			<p className="description">{ __( '重試只接受尚未交付給寄送服務的終態失敗；Accepted、Unknown、已抑制與已有 provider 結果的郵件會被略過。', 'now-mailer' ) }</p>
 
@@ -1249,14 +1291,14 @@ function RecipientReportPanel( { data }: { data: Report } ) {
 							<td>{ row.last_error || '—' }</td>
 						</tr>
 					) ) }
-					{ ! loading && rows.length === 0 && (
+					{ ! loading && ! queryError && rows.length === 0 && (
 						<tr><td colSpan={ 6 }>{ __( '沒有符合條件的收件人。', 'now-mailer' ) }</td></tr>
 					) }
 				</tbody>
 			</table>
 
 			{ loading && <p role="status">{ __( '正在載入收件人…', 'now-mailer' ) }</p> }
-			{ result && result.pages > 1 && (
+			{ ! running && ! queryError && result && result.pages > 1 && (
 				<div className="nowcrm-report-recipients__pager">
 					<button type="button" className="button" disabled={ page <= 1 || loading } onClick={ () => setPage( page - 1 ) }>{ __( '上一頁', 'now-mailer' ) }</button>
 					<span>{ page } / { result.pages }</span>
@@ -1283,6 +1325,24 @@ function RecipientReportPanel( { data }: { data: Report } ) {
 	);
 }
 
+/**
+ * Terminal-outcome label derived only from existing job counts. `null` while
+ * work is still queued or in flight. Unknown results outrank failures: they
+ * need human confirmation and must not be read as safe to resend.
+ */
+function deliveryOutcome( jobs: Report[ 'jobs' ] ): string | null {
+	if ( jobs.queued > 0 || jobs.sending > 0 || jobs.total <= 0 ) {
+		return null;
+	}
+	if ( jobs.unknown > 0 ) {
+		return __( '處理完成：有結果待確認，請先查核未知結果，不要直接重寄。', 'now-mailer' );
+	}
+	if ( jobs.failed > 0 ) {
+		return __( '處理完成：部分失敗。', 'now-mailer' );
+	}
+	return __( '處理完成', 'now-mailer' );
+}
+
 function DeliveryReport( { data, busy, delivery, cancel }: { data: Report; busy: boolean; delivery: ( op: Operation ) => void; cancel: () => void } ) {
 	const jobs = data.jobs;
 	const metrics = data.metrics;
@@ -1305,6 +1365,8 @@ function DeliveryReport( { data, busy, delivery, cancel }: { data: Report; busy:
 				{ data.schedule && <p>{ __( '排程時間', 'now-mailer' ) } · { data.schedule }{ data.schedule_end && ' – ' + data.schedule_end } { config.timezone }</p> }
 				{ data.finished && <p>{ __( '結束時間', 'now-mailer' ) } · { data.finished } { config.timezone }</p> }
 				{ jobs.total > 0 && <progress aria-label={ __( '已處理收件人', 'now-mailer' ) } max={ jobs.total } value={ jobs.total - jobs.queued - jobs.sending } /> }
+				{ deliveryOutcome( jobs ) && <p role="status"><strong>{ deliveryOutcome( jobs ) }</strong></p> }
+				<p className="description">{ __( '「已交付郵件系統」只表示郵件系統接受了郵件；是否送達或退信，請看下方「互動與退信」。', 'now-mailer' ) }</p>
 				<dl className="nowcrm-workspace__stats">
 					{ cards.map( ( [ label, value ] ) => <div key={ label }><dt>{ label }</dt><dd>{ value.toLocaleString() }</dd></div> ) }
 				</dl>

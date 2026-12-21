@@ -28,6 +28,9 @@ final class Delivery {
 		if ( $revision !== Campaigns::revision( $draft ) ) {
 			return Campaigns::error( 'draft_changed', __( '草稿已變更。請重新整理後再編輯。', 'now-mailer' ), 409 );
 		}
+		if ( ! empty( $draft['audience_incomplete'] ) ) {
+			return Campaigns::audience_incomplete_error();
+		}
 		$snapshot = Campaigns::snapshot( $post->ID, $draft );
 		$ab = Campaigns::ab_state( $draft );
 		if ( $ab['enabled'] && '' === trim( $ab['subject_b'] ) ) {
@@ -120,7 +123,7 @@ final class Delivery {
 		return $stats;
 	}
 
-	public function confirm( int $id, string $token, string|\DateTimeImmutable $schedule, string|\DateTimeImmutable $schedule_end = '' ) {
+	public function confirm( int $id, string $token, string|\DateTimeImmutable $schedule, string|\DateTimeImmutable $schedule_end = '', int $parent_id = 0, string $schedule_revision = '' ) {
 		if ( Recurring::settings( $id )['enabled'] ) {
 			return self::recurring_parent();
 		}
@@ -138,7 +141,17 @@ final class Delivery {
 
 		$result = Campaigns::transaction(
 			$id,
-			function ( \WP_Post $post ) use ( $id, $token, $when, $end ) {
+			function ( \WP_Post $post ) use ( $id, $token, $when, $end, $parent_id, $schedule_revision ) {
+				if ( $parent_id > 0 ) {
+					$parent_settings = Recurring::settings( $parent_id );
+					if (
+						! $parent_settings['enabled']
+						|| ! $parent_settings['auto_send']
+						|| Recurring::schedule_revision( $parent_settings ) !== $schedule_revision
+					) {
+						return Recurring::schedule_changed();
+					}
+				}
 				if ( Recurring::settings( $id )['enabled'] ) {
 					return self::recurring_parent();
 				}
@@ -148,8 +161,10 @@ final class Delivery {
 				if ( $when && $when <= time() ) {
 					return Campaigns::error( 'invalid_schedule', __( '請選擇未來的寄送時間。', 'now-mailer' ) );
 				}
-
 				$draft = Campaigns::draft( $post );
+				if ( ! empty( $draft['audience_incomplete'] ) ) {
+					return Campaigns::audience_incomplete_error();
+				}
 				$snapshot = Campaigns::snapshot( $id, $draft );
 				$ab = Campaigns::ab_state( $draft );
 				if ( $ab['enabled'] && '' === trim( $ab['subject_b'] ) ) {
@@ -183,7 +198,8 @@ final class Delivery {
 				Campaigns::write_meta( $id, Campaigns::META_SCHEDULE_END, $end ? gmdate( 'Y-m-d H:i:s', $end ) : null );
 				Campaigns::write_meta( $id, Campaigns::META_STATUS, $when ? Campaigns::STATUS_SCHEDULED : Campaigns::STATUS_SENDING );
 				return true;
-			}
+			},
+			$parent_id
 		);
 
 		if ( ! is_wp_error( $result ) ) {
@@ -209,6 +225,9 @@ final class Delivery {
 				$target = $targets[ $operation ][ $state ] ?? null;
 				if ( ! $target ) {
 					return self::invalid_transition();
+				}
+				if ( 'resume' === $operation && Campaigns::audience_incomplete( $id ) ) {
+					return Campaigns::audience_incomplete_error();
 				}
 
 				if ( 'unschedule' === $operation ) {

@@ -108,14 +108,13 @@ final class Recurring {
 
 		try {
 			foreach ( self::due_ids( self::batch_limit() ) as $id ) {
+				$settings = self::settings( $id );
 				try {
-					if ( self::process( $id ) ) {
+					if ( self::process( $id, $settings ) ) {
 						++$created;
 					}
 				} catch ( \Throwable $exception ) {
-					self::put( $id, self::META_ERROR, $exception->getMessage() ?: get_class( $exception ) );
-					$settings = self::settings( $id );
-					self::advance( $id, $settings );
+					self::finish_run( $id, $settings, false, $exception->getMessage() ?: get_class( $exception ) );
 				}
 			}
 		} finally {
@@ -391,39 +390,128 @@ final class Recurring {
 	}
 
 	/**
+	 * Optimistic concurrency token covering only the recurring schedule fields.
+	 *
+	 * @param array<string, mixed> $settings Stored schedule settings.
+	 */
+	public static function schedule_revision( array $settings ): string {
+		$canonical = array(
+			'status'      => (string) ( $settings['status'] ?? self::STATUS_INACTIVE ),
+			'frequency'   => (string) ( $settings['frequency'] ?? 'daily' ),
+			'time'        => (string) ( $settings['time'] ?? '09:00' ),
+			'day'         => (string) ( $settings['day'] ?? '' ),
+			'auto_send'   => ! empty( $settings['auto_send'] ),
+			'next_run_at' => (string) ( $settings['next_run_at'] ?? '' ),
+		);
+
+		return Campaigns::revision( $canonical );
+	}
+
+	/**
+	 * Conflict error when the stored schedule moved after the caller read it.
+	 */
+	public static function schedule_changed(): \WP_Error {
+		return Campaigns::error( 'schedule_changed', __( '排程已變更，請重新載入後再操作。', 'now-mailer' ), 409 );
+	}
+
+	/**
 	 * Validate and store schedule settings.
 	 *
 	 * Only activation needs a subject and a body. A paused schedule can be saved
 	 * while the campaign is still empty, so the create form can preset it.
+	 * An incomplete audience blocks every settings save except a validated
+	 * inactive one, which can never run and keeps inactive copies (e.g.
+	 * duplicates) and explicit disables safe.
 	 *
 	 * @return array|\WP_Error
 	 */
-	public static function save( int $id, array $input ) {
-		$post = Campaigns::get( $id );
-		if ( ! $post ) {
-			return Campaigns::error( 'not_found', __( '找不到電子報。', 'now-mailer' ), 404 );
-		}
-
-		if ( '' !== (string) get_post_meta( $id, self::META_PARENT, true ) ) {
-			return Campaigns::error( 'recurring_child', __( '這是定期電子報的子電子報，不能設定定期寄送。', 'now-mailer' ) );
-		}
-
+	public static function save( int $id, array $input, ?string $revision = null, ?string $schedule_revision = null, bool $preserve_status = false ) {
 		$settings = self::validate( $input );
 		if ( is_wp_error( $settings ) ) {
 			return $settings;
 		}
 
-		if ( self::STATUS_ACTIVE === $settings['status'] && ! self::has_content( Campaigns::snapshot( $id, Campaigns::draft( $post ) ) ) ) {
-			return Campaigns::error( 'recurring_content', __( '請先填寫主旨和正文，再啟用定期寄送。', 'now-mailer' ) );
-		}
+		return self::write_settings(
+			$id,
+			$settings,
+			$revision,
+			self::STATUS_INACTIVE === $settings['status'],
+			$schedule_revision,
+			$preserve_status,
+			false
+		);
+	}
 
-		self::put( $id, self::META_STATUS, $settings['status'] );
-		self::put( $id, self::META_FREQUENCY, $settings['frequency'] );
-		self::put( $id, self::META_TIME, $settings['time'] );
-		self::put( $id, self::META_DAY, $settings['day'] );
-		self::put( $id, self::META_AUTO_SEND, $settings['auto_send'] ? '1' : '' );
-		self::put( $id, self::META_NEXT_RUN, $settings['enabled'] ? (string) self::next_run_at( $settings ) : '' );
-		self::put( $id, self::META_ERROR, '' );
+	/**
+	 * Locked write shared by normal saves and explicit status transitions.
+	 *
+	 * @param array<string, mixed> $settings Validated settings or status-only payload.
+	 * @return array|\WP_Error
+	 */
+	private static function write_settings(
+		int $id,
+		array $settings,
+		?string $revision,
+		bool $allow_incomplete,
+		?string $schedule_revision = null,
+		bool $preserve_status = false,
+		bool $status_only = false
+	) {
+		$result = Campaigns::transaction(
+			$id,
+			static function ( \WP_Post $post ) use ( $id, $settings, $revision, $allow_incomplete, $schedule_revision, $preserve_status, $status_only ) {
+				$draft = Campaigns::draft( $post );
+				if ( null !== $revision && $revision !== Campaigns::revision( $draft ) ) {
+					return Campaigns::error( 'draft_changed', __( '草稿已變更。請重新整理後再編輯。', 'now-mailer' ), 409 );
+				}
+
+				$latest = self::settings( $id );
+				if ( null !== $schedule_revision && self::schedule_revision( $latest ) !== $schedule_revision ) {
+					return self::schedule_changed();
+				}
+
+				if ( $status_only ) {
+					$settings = self::validate( array_merge( $latest, array( 'status' => $settings['status'] ) ) );
+					if ( is_wp_error( $settings ) ) {
+						return $settings;
+					}
+				} elseif ( $preserve_status ) {
+					$stored_status = (string) get_post_meta( $id, self::META_STATUS, true );
+					$status        = '' === $stored_status ? self::STATUS_ACTIVE : $latest['status'];
+					$settings['status']  = $status;
+					$settings['enabled'] = self::STATUS_INACTIVE !== $status;
+					$allow_incomplete    = self::STATUS_INACTIVE === $status;
+				}
+
+				if ( '' !== (string) get_post_meta( $id, self::META_PARENT, true ) ) {
+					return Campaigns::error( 'recurring_child', __( '這是定期電子報的子電子報，不能設定定期寄送。', 'now-mailer' ) );
+				}
+
+				if ( ! $allow_incomplete && ! empty( $draft['audience_incomplete'] ) ) {
+					return Campaigns::audience_incomplete_error();
+				}
+
+				if ( self::STATUS_ACTIVE === $settings['status'] && ! self::has_content( Campaigns::snapshot( $id, $draft ) ) ) {
+					return Campaigns::error( 'recurring_content', __( '請先填寫主旨和正文，再啟用定期寄送。', 'now-mailer' ) );
+				}
+
+				self::put( $id, self::META_STATUS, $settings['status'] );
+				if ( ! $status_only ) {
+					self::put( $id, self::META_FREQUENCY, $settings['frequency'] );
+					self::put( $id, self::META_TIME, $settings['time'] );
+					self::put( $id, self::META_DAY, $settings['day'] );
+					self::put( $id, self::META_AUTO_SEND, $settings['auto_send'] ? '1' : '' );
+				}
+				self::put( $id, self::META_NEXT_RUN, $settings['enabled'] ? (string) self::next_run_at( $settings ) : '' );
+				self::put( $id, self::META_ERROR, '' );
+
+				return true;
+			}
+		);
+
+		if ( is_wp_error( $result ) ) {
+			return $result;
+		}
 
 		self::sync();
 
@@ -435,8 +523,8 @@ final class Recurring {
 	 *
 	 * @return array|\WP_Error
 	 */
-	public static function pause( int $id ) {
-		return self::set_status( $id, self::STATUS_PAUSED );
+	public static function pause( int $id, ?string $schedule_revision = null ) {
+		return self::set_status( $id, self::STATUS_PAUSED, null, $schedule_revision );
 	}
 
 	/**
@@ -444,8 +532,8 @@ final class Recurring {
 	 *
 	 * @return array|\WP_Error
 	 */
-	public static function resume( int $id ) {
-		return self::set_status( $id, self::STATUS_ACTIVE );
+	public static function resume( int $id, ?string $revision = null, ?string $schedule_revision = null ) {
+		return self::set_status( $id, self::STATUS_ACTIVE, $revision, $schedule_revision );
 	}
 
 	/**
@@ -453,8 +541,8 @@ final class Recurring {
 	 *
 	 * @return array|\WP_Error
 	 */
-	public static function disable( int $id ) {
-		return self::set_status( $id, self::STATUS_INACTIVE );
+	public static function disable( int $id, ?string $schedule_revision = null ) {
+		return self::set_status( $id, self::STATUS_INACTIVE, null, $schedule_revision );
 	}
 
 	/**
@@ -462,8 +550,17 @@ final class Recurring {
 	 *
 	 * @return array|\WP_Error
 	 */
-	public static function set_status( int $id, string $status ) {
-		return self::save( $id, array_merge( self::settings( $id ), array( 'status' => $status ) ) );
+	public static function set_status( int $id, string $status, ?string $revision = null, ?string $schedule_revision = null ) {
+		$status = strtolower( trim( $status ) );
+		if ( ! in_array( $status, array( self::STATUS_ACTIVE, self::STATUS_PAUSED, self::STATUS_INACTIVE ), true ) ) {
+			return Campaigns::error( 'recurring_status', __( '定期寄送狀態不正確。', 'now-mailer' ) );
+		}
+
+		// Only an explicit status-only pause/disable may bypass the
+		// incomplete-audience guard; activation (resume) never does.
+		$allow_incomplete = in_array( $status, array( self::STATUS_PAUSED, self::STATUS_INACTIVE ), true );
+
+		return self::write_settings( $id, array( 'status' => $status ), $revision, $allow_incomplete, $schedule_revision, false, true );
 	}
 
 	/**
@@ -609,7 +706,14 @@ final class Recurring {
 	 *
 	 * @return int|\WP_Error Child campaign ID.
 	 */
-	public static function generate_for( int $parent_id, array $settings, string $slot ) {
+	public static function generate_for(
+		int $parent_id,
+		array $settings,
+		string $slot,
+		?string $revision = null,
+		bool $automatic = false,
+		?string $schedule_revision = null
+	) {
 		$parent = Campaigns::get( $parent_id );
 		if ( ! $parent ) {
 			return Campaigns::error( 'recurring_not_found', __( '找不到定期電子報。', 'now-mailer' ), 404 );
@@ -619,16 +723,27 @@ final class Recurring {
 			return Campaigns::error( 'recurring_inactive', __( '此電子報未啟用定期寄送。', 'now-mailer' ) );
 		}
 
+		$expected_schedule_revision = $schedule_revision ?? self::schedule_revision( $settings );
+
 		$key = self::period_key( $settings, $slot );
 		if ( '' === $key ) {
 			return Campaigns::error( 'recurring_schedule', __( '無法計算定期寄送的期間。', 'now-mailer' ) );
+		}
+
+		$parent_revision = Campaigns::revision( Campaigns::draft( $parent ) );
+		if ( null !== $revision && $revision !== $parent_revision ) {
+			return Campaigns::error( 'draft_changed', __( '草稿已變更。請重新整理後再編輯。', 'now-mailer' ), 409 );
+		}
+
+		if ( null !== $schedule_revision && self::schedule_revision( $settings ) !== $schedule_revision ) {
+			return self::schedule_changed();
 		}
 
 		if ( self::child_for_period( $parent_id, $key ) ) {
 			return self::duplicate_error();
 		}
 
-		$review = ( new Delivery() )->review( $parent, Campaigns::revision( Campaigns::draft( $parent ) ) );
+		$review = ( new Delivery() )->review( $parent, $parent_revision );
 		if ( is_wp_error( $review ) ) {
 			return $review;
 		}
@@ -638,7 +753,32 @@ final class Recurring {
 
 		$result = Campaigns::transaction(
 			$parent_id,
-			static function ( \WP_Post $post ) use ( $parent_id, $key, $slot ) {
+			static function ( \WP_Post $post ) use ( $parent_id, $key, $slot, $parent_revision, $expected_schedule_revision, $automatic ) {
+				$draft = Campaigns::draft( $post );
+				// Compared even for cron (no supplied revision): the locked
+				// draft must still match the revision that was reviewed.
+				if ( Campaigns::revision( $draft ) !== $parent_revision ) {
+					return Campaigns::error( 'draft_changed', __( '草稿已變更。請重新整理後再編輯。', 'now-mailer' ), 409 );
+				}
+
+				$latest = self::settings( $parent_id );
+				$latest_schedule_revision = self::schedule_revision( $latest );
+				if ( $latest_schedule_revision !== $expected_schedule_revision ) {
+					return self::schedule_changed();
+				}
+
+				if ( $automatic ) {
+					$due_cutoff = gmdate( 'Y-m-d H:i:s', time() + self::LEAD_SECONDS );
+					if ( self::STATUS_ACTIVE !== $latest['status'] || $latest['next_run_at'] !== $slot || $slot > $due_cutoff ) {
+						return self::schedule_changed();
+					}
+				} elseif ( ! $latest['enabled'] ) {
+					return Campaigns::error( 'recurring_inactive', __( '此電子報未啟用定期寄送。', 'now-mailer' ) );
+				}
+
+				if ( ! empty( $draft['audience_incomplete'] ) ) {
+					return Campaigns::audience_incomplete_error();
+				}
 				// The parent row lock serializes runners, so this check is final.
 				if ( self::child_for_period( $parent_id, $key ) ) {
 					return self::duplicate_error();
@@ -660,7 +800,11 @@ final class Recurring {
 				self::put( $child_id, self::META_SLOT, $key );
 				self::put( $child_id, Campaigns::META_STATUS, Campaigns::STATUS_DRAFT );
 
-				return $child_id;
+				return array(
+					'child_id'          => $child_id,
+					'auto_send'         => ! empty( $latest['auto_send'] ),
+					'schedule_revision' => $latest_schedule_revision,
+				);
 			}
 		);
 
@@ -668,10 +812,10 @@ final class Recurring {
 			return $result;
 		}
 
-		$child_id = (int) $result;
+		$child_id = (int) $result['child_id'];
 
-		if ( ! empty( $settings['auto_send'] ) ) {
-			self::auto_deliver( $child_id, $slot );
+		if ( ! empty( $result['auto_send'] ) ) {
+			self::auto_deliver( $child_id, $slot, $parent_id, (string) $result['schedule_revision'] );
 		}
 
 		return $child_id;
@@ -682,8 +826,21 @@ final class Recurring {
 	 *
 	 * @return int|\WP_Error Child campaign ID.
 	 */
-	public static function generate_now( int $id ) {
+	public static function generate_now( int $id, ?string $revision = null, ?string $schedule_revision = null ) {
+		$parent = Campaigns::get( $id );
+		if ( ! $parent ) {
+			return Campaigns::error( 'recurring_not_found', __( '找不到定期電子報。', 'now-mailer' ), 404 );
+		}
+
+		if ( null !== $revision && Campaigns::revision( Campaigns::draft( $parent ) ) !== $revision ) {
+			return Campaigns::error( 'draft_changed', __( '草稿已變更。請重新整理後再編輯。', 'now-mailer' ), 409 );
+		}
+
 		$settings = self::settings( $id );
+		if ( null !== $schedule_revision && self::schedule_revision( $settings ) !== $schedule_revision ) {
+			return self::schedule_changed();
+		}
+
 		if ( ! $settings['enabled'] ) {
 			return Campaigns::error( 'recurring_inactive', __( '請先啟用定期寄送。', 'now-mailer' ) );
 		}
@@ -696,16 +853,16 @@ final class Recurring {
 			return Campaigns::error( 'recurring_schedule', __( '無法計算下一次寄送時間。', 'now-mailer' ) );
 		}
 
-		$result = self::generate_for( $id, $settings, $slot );
+		$result = self::generate_for( $id, $settings, $slot, $revision, false, $schedule_revision );
 		if ( is_wp_error( $result ) ) {
-			if ( 'nowcrm_recurring_duplicate' !== $result->get_error_code() ) {
-				self::put( $id, self::META_ERROR, $result->get_error_message() );
+			if ( ! in_array( $result->get_error_code(), array( 'nowcrm_recurring_duplicate', 'nowcrm_draft_changed', 'nowcrm_schedule_changed' ), true ) ) {
+				self::finish_run( $id, $settings, false, $result->get_error_message(), false );
 			}
 
 			return $result;
 		}
 
-		self::mark_ran( $id, $settings );
+		self::finish_run( $id, $settings, true );
 
 		return $result;
 	}
@@ -765,7 +922,8 @@ final class Recurring {
 		$state    = $child ? Campaigns::state( $child->ID ) : '';
 
 		return $settings + array(
-			'next_run_label' => '' !== $settings['next_run_at'] ? get_date_from_gmt( $settings['next_run_at'], 'Y-m-d H:i' ) : '',
+			'schedule_revision' => self::schedule_revision( $settings ),
+			'next_run_label'    => '' !== $settings['next_run_at'] ? get_date_from_gmt( $settings['next_run_at'], 'Y-m-d H:i' ) : '',
 			'last_run_label' => '' !== $settings['last_run_at'] ? get_date_from_gmt( $settings['last_run_at'], 'Y-m-d H:i' ) : '',
 			'child_count'    => self::child_count( $id ),
 			'last_child'     => $child
@@ -804,37 +962,35 @@ final class Recurring {
 
 	/**
 	 * One due parent. Returns true when a child was created.
+	 *
+	 * @param array<string, mixed>|null $settings Pre-loaded settings for the run.
 	 */
-	private static function process( int $id ): bool {
-		$settings = self::settings( $id );
+	private static function process( int $id, ?array $settings = null ): bool {
+		$settings = $settings ?? self::settings( $id );
 		if ( self::STATUS_ACTIVE !== $settings['status'] ) {
 			return false;
 		}
 
-		$slot = $settings['next_run_at'];
-		if ( '' === $slot ) {
-			$slot = (string) self::next_run_at( $settings );
-		}
-		if ( '' === $slot ) {
-			self::put( $id, self::META_ERROR, __( '無法計算下一次寄送時間。', 'now-mailer' ) );
-			self::advance( $id, $settings );
-
+		$slot       = $settings['next_run_at'];
+		$due_cutoff = gmdate( 'Y-m-d H:i:s', time() + self::LEAD_SECONDS );
+		if ( '' === $slot || $slot > $due_cutoff ) {
 			return false;
 		}
 
-		$result = self::generate_for( $id, $settings, $slot );
+		$result = self::generate_for( $id, $settings, $slot, null, true );
 		if ( is_wp_error( $result ) ) {
+			if ( in_array( $result->get_error_code(), array( 'nowcrm_schedule_changed', 'nowcrm_draft_changed' ), true ) ) {
+				return false;
+			}
 			// A duplicate means the period is already covered. Any other error is
 			// recorded, and the slot advances so a broken parent cannot spin.
-			if ( 'nowcrm_recurring_duplicate' !== $result->get_error_code() ) {
-				self::put( $id, self::META_ERROR, $result->get_error_message() );
-			}
-			self::advance( $id, $settings );
+			$error = 'nowcrm_recurring_duplicate' === $result->get_error_code() ? null : $result->get_error_message();
+			self::finish_run( $id, $settings, false, $error );
 
 			return false;
 		}
 
-		self::mark_ran( $id, $settings );
+		self::finish_run( $id, $settings, true );
 
 		return true;
 	}
@@ -844,7 +1000,7 @@ final class Recurring {
 	 *
 	 * The child stays a draft unless Delivery accepts every confirm rule.
 	 */
-	private static function auto_deliver( int $child_id, string $slot ): bool {
+	private static function auto_deliver( int $child_id, string $slot, int $parent_id, string $schedule_revision ): bool {
 		$child = Campaigns::get( $child_id );
 		if ( ! $child ) {
 			return false;
@@ -866,7 +1022,7 @@ final class Recurring {
 		$when = self::utc_timestamp( $slot ) > time() + MINUTE_IN_SECONDS
 			? get_date_from_gmt( $slot, 'Y-m-d\TH:i' )
 			: '';
-		$result = $delivery->confirm( $child_id, $review['token'], $when );
+		$result = $delivery->confirm( $child_id, $review['token'], $when, '', $parent_id, $schedule_revision );
 
 		if ( is_wp_error( $result ) ) {
 			self::put( $child_id, self::META_ERROR, $result->get_error_message() );
@@ -880,19 +1036,39 @@ final class Recurring {
 	}
 
 	/**
-	 * Record a completed run and move to the next period.
+	 * Record run outcome and optionally advance next_run_at only if the
+	 * schedule has not changed since this run started.
+	 *
+	 * @param array<string, mixed> $settings Snapshot captured when the run started.
 	 */
-	private static function mark_ran( int $id, array $settings ): void {
-		self::put( $id, self::META_LAST_RUN, gmdate( 'Y-m-d H:i:s' ) );
-		self::put( $id, self::META_ERROR, '' );
-		self::advance( $id, $settings );
-	}
+	private static function finish_run( int $id, array $settings, bool $ran, ?string $error = '', bool $advance = true ): void {
+		$expected = self::schedule_revision( $settings );
 
-	/**
-	 * Move the next run past the current period.
-	 */
-	private static function advance( int $id, array $settings ): void {
-		self::put( $id, self::META_NEXT_RUN, (string) ( self::next_run_at( $settings, self::ADVANCE_CUT_SECONDS ) ?? '' ) );
+		Campaigns::transaction(
+			$id,
+			static function () use ( $id, $expected, $ran, $error, $advance ) {
+				$latest = self::settings( $id );
+				if ( self::schedule_revision( $latest ) !== $expected ) {
+					return self::schedule_changed();
+				}
+
+				if ( $ran ) {
+					self::put( $id, self::META_LAST_RUN, gmdate( 'Y-m-d H:i:s' ) );
+				}
+				if ( null !== $error ) {
+					self::put( $id, self::META_ERROR, $error );
+				}
+				if ( $advance ) {
+					self::put(
+						$id,
+						self::META_NEXT_RUN,
+						$latest['enabled'] ? (string) ( self::next_run_at( $latest, self::ADVANCE_CUT_SECONDS ) ?? '' ) : ''
+					);
+				}
+
+				return true;
+			}
+		);
 	}
 
 	/**

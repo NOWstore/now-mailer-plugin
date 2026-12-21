@@ -38,6 +38,7 @@ final class Campaigns {
 	public const META_REPLY_TO = '_nowcrm_reply_to';
 	public const META_FOOTER = '_nowcrm_footer_text';
 	public const META_AUDIENCE = '_nowcrm_audience';
+	public const META_AUDIENCE_INCOMPLETE = '_nowcrm_audience_incomplete';
 	public const META_AB = '_nowcrm_ab';
 	public const META_UTM = '_nowcrm_utm';
 	public const META_TRACKING = '_nowcrm_tracking';
@@ -129,6 +130,9 @@ final class Campaigns {
 
 		$draft['mode'] = self::MODE_HTML === $draft['mode'] ? self::MODE_HTML : self::MODE_BLOCKS;
 		$draft['audience'] = Audience::stored( get_post_meta( $post->ID, self::META_AUDIENCE, true ) );
+		if ( self::audience_incomplete( $post->ID ) ) {
+			$draft['audience_incomplete'] = true;
+		}
 		$draft['ab'] = self::ab( $post->ID );
 		$draft['tracking'] = array_merge( array( 'open' => false, 'click' => false ), self::meta_array( $post->ID, self::META_TRACKING ) );
 		$draft['utm'] = array_merge(
@@ -144,19 +148,59 @@ final class Campaigns {
 		return hash( 'sha256', (string) wp_json_encode( $draft ) );
 	}
 
-	public static function save( int $id, array $input, string $revision ) {
+	public static function audience_incomplete( int $id ): bool {
+		return '1' === (string) get_post_meta( $id, self::META_AUDIENCE_INCOMPLETE, true );
+	}
+
+	public static function audience_incomplete_error(): \WP_Error {
+		return self::error( 'invalid_audience', __( '收件規則尚未完整。請重新選擇收件人並儲存後，再寄送。', 'now-mailer' ) );
+	}
+
+	private static function audience_usable( array $audience ): bool {
+		switch ( $audience['scope'] ?? '' ) {
+			case 'all':
+				return true;
+			case 'segments':
+				$segment = $audience['segment'] ?? 0;
+				return 0 !== $segment && '' !== $segment;
+			case 'advanced':
+				$filters = $audience['filters'] ?? null;
+				return is_array( $filters ) && ! empty( $filters['groups'] );
+			case 'rules':
+				return ! empty( $audience['include'] );
+			default:
+				return false;
+		}
+	}
+
+	public static function save( int $id, array $input, string $revision, bool $allow_partial = false, bool $audience_edited = false ) {
 		return self::transaction(
 			$id,
-			static function ( \WP_Post $post ) use ( $id, $input, $revision ) {
+			static function ( \WP_Post $post ) use ( $id, $input, $revision, $allow_partial, $audience_edited ) {
 				global $wpdb;
 
-				if ( self::STATUS_DRAFT !== self::state( $id ) || $revision !== self::revision( self::draft( $post ) ) ) {
+				$current_draft = self::draft( $post );
+				if ( self::STATUS_DRAFT !== self::state( $id ) || $revision !== self::revision( $current_draft ) ) {
 					return self::error( 'draft_changed', __( '草稿已變更。請重新整理後再編輯。', 'now-mailer' ), 409 );
 				}
 
-				$fields = self::sanitize( $input );
+				$was_incomplete = ! empty( $current_draft['audience_incomplete'] );
+				$audience_error = null;
+				$fields = self::sanitize( $input, $allow_partial, $audience_error );
 				if ( is_wp_error( $fields ) ) {
 					return $fields;
+				}
+
+				// An active recurring schedule must never generate from new
+				// content paired with the previous audience.
+				if ( $audience_error && Recurring::STATUS_ACTIVE === Recurring::settings( $id )['status'] ) {
+					return self::error( 'invalid_audience', __( '定期排程啟用中。請先暫停定期排程，或修正收件規則後再儲存，以免以舊收件規則寄出新內容。', 'now-mailer' ) );
+				}
+
+				// A content-only save must not let a blank audience placeholder
+				// replace the stored audience while the marker is set.
+				if ( $was_incomplete && ! $audience_edited && isset( $fields['audience'] ) && ! self::audience_usable( $fields['audience'] ) ) {
+					unset( $fields['audience'] );
 				}
 
 				$result = $wpdb->update(
@@ -175,6 +219,12 @@ final class Campaigns {
 
 				foreach ( self::draft_meta( $fields ) as $key => $value ) {
 					self::write_meta( $id, $key, $value );
+				}
+
+				if ( $audience_error ) {
+					self::write_meta( $id, self::META_AUDIENCE_INCOMPLETE, '1' );
+				} elseif ( $was_incomplete && $audience_edited && self::audience_usable( $fields['audience'] ) ) {
+					self::write_meta( $id, self::META_AUDIENCE_INCOMPLETE, null );
 				}
 
 				return true;
@@ -203,7 +253,7 @@ final class Campaigns {
 		return $meta;
 	}
 
-	private static function sanitize( array $input ) {
+	private static function sanitize( array $input, bool $allow_partial = false, ?\WP_Error &$audience_error = null ) {
 		$fields = array();
 		foreach ( array_merge( array( 'title', 'blocks' ), array_keys( self::FIELDS ) ) as $field ) {
 			if ( ! isset( $input[ $field ] ) || ! is_string( $input[ $field ] ) ) {
@@ -228,7 +278,11 @@ final class Campaigns {
 
 		$fields['audience'] = Audience::validate( $input['audience'] ?? null );
 		if ( is_wp_error( $fields['audience'] ) ) {
-			return $fields['audience'];
+			if ( ! $allow_partial || 'nowcrm_invalid_audience' !== $fields['audience']->get_error_code() ) {
+				return $fields['audience'];
+			}
+			$audience_error = $fields['audience'];
+			unset( $fields['audience'] );
 		}
 
 		$ab = is_array( $input['ab'] ?? null ) ? $input['ab'] : array();
@@ -445,15 +499,26 @@ final class Campaigns {
 		foreach ( array( 'audience' => self::META_AUDIENCE, 'ab' => self::META_AB, 'tracking' => self::META_TRACKING, 'utm' => self::META_UTM, 'design' => self::META_DESIGN ) as $field => $key ) {
 			update_post_meta( $id, $key, wp_slash( (string) wp_json_encode( $draft[ $field ] ) ) );
 		}
+		if ( ! empty( $draft['audience_incomplete'] ) ) {
+			update_post_meta( $id, self::META_AUDIENCE_INCOMPLETE, '1' );
+		}
 		return (int) $id;
 	}
 
-	public static function transaction( int $id, callable $operation ) {
+	public static function transaction( int $id, callable $operation, int $parent_id = 0 ) {
 		try {
 			return self::atomic(
-				static function () use ( $id, $operation ) {
+				static function () use ( $id, $operation, $parent_id ) {
 					global $wpdb;
 
+					// Lock the parent before any consistent read of its schedule.
+					if ( $parent_id > 0 && $parent_id !== $id ) {
+						if ( ! $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE ID = %d AND post_type = %s FOR UPDATE", $parent_id, self::POST_TYPE ) ) ) {
+							return self::storage_error();
+						}
+						wp_cache_delete( $parent_id, 'posts' );
+						wp_cache_delete( $parent_id, 'post_meta' );
+					}
 					$locked = (int) $wpdb->get_var( $wpdb->prepare( "SELECT ID FROM {$wpdb->posts} WHERE ID = %d AND post_type = %s FOR UPDATE", $id, self::POST_TYPE ) );
 					wp_cache_delete( $locked, 'posts' );
 					wp_cache_delete( $locked, 'post_meta' );

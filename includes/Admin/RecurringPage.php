@@ -352,16 +352,17 @@ JS
 			self::redirect( self::detail_url( $id ), array( 'nowcrm_notice' => 'recurring_invalid' ) );
 		}
 
-		$settings = Recurring::settings( $id );
-		$result   = Recurring::save(
+		$result = Recurring::save(
 			$id,
 			array(
-				'status'    => $settings['status'],
 				'frequency' => sanitize_key( self::post_string( 'frequency' ) ),
 				'time'      => sanitize_text_field( self::post_string( 'time' ) ),
 				'day'       => sanitize_text_field( self::post_string( 'day' ) ),
 				'auto_send' => isset( $_POST['auto_send'] ),
-			)
+			),
+			null,
+			null,
+			true
 		);
 
 		if ( is_wp_error( $result ) ) {

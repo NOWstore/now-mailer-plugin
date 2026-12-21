@@ -144,6 +144,10 @@ tests/bin/run-tests.sh --multisite --filter MultisiteTest
 
 `WooSyncTest` 包含升級回歸：預先建立舊版顧客名單，再同步新訂單，確認聯絡人加入原名單、
 名單沒有改名，且沒有建立第二個顧客名單。
+寄送另有隔離整合對照：`tests/integration/delivery/` 以相同假 transport、延遲、有效速率與
+虛構收件人比較新版 NOW、Git HEAD 舊版 NOW 與 FluentCRM 3.3.1（7,500 封、每封 100 ms、
+有效 5／秒，三次中位數差距超過 10% 不得發布），並含跨程序鎖、三點中斷、重播與升級保留
+檢查。先跑該目錄 README 的 smoke 流程；沒有實際輸出時記 **NOT RUN**。
 
 ## 6. 已知限制
 

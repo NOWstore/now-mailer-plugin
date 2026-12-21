@@ -18,6 +18,7 @@ use NowCRM\Contacts\ContactRepository;
 use NowCRM\Contacts\ProfileFields;
 use NowCRM\Contacts\Status;
 use NowCRM\Email\EmailJobRepository;
+use NowCRM\Email\Queue;
 use NowCRM\Email\SuppressionRepository;
 use NowCRM\Email\Tracking;
 use NowCRM\Terms\TermRepository;
@@ -512,7 +513,7 @@ final class Preferences {
 	 * @return int|WP_Error job ID.
 	 */
 	private function enqueue_single( string $job_key, int $contact_id, string $recipient, string $first_name, string $last_name, string $subject, string $html ) {
-		return $this->jobs->enqueue(
+		$enqueued = $this->jobs->enqueue(
 			array(
 				'job_key'        => $job_key,
 				'kind'           => DoubleOptin::JOB_KIND,
@@ -534,6 +535,12 @@ final class Preferences {
 				),
 			)
 		);
+
+		if ( ! is_wp_error( $enqueued ) ) {
+			Queue::schedule( 0 );
+		}
+
+		return $enqueued;
 	}
 
 	private function link_email_body( string $url ): string {

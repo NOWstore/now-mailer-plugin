@@ -49,8 +49,15 @@ final class Audience {
 
 		if ( 'segments' === $scope ) {
 			$stored['segment'] = self::segment_ref( $value['segment'] ?? 0 );
+		}
+
+		// Advanced filters ride along inactive scopes so switching scopes
+		// never loses the plan; the active advanced scope keeps its null
+		// placeholder when no plan was supplied.
+		if ( isset( $value['filters'] ) && is_array( $value['filters'] ) ) {
+			$stored['filters'] = $value['filters'];
 		} elseif ( 'advanced' === $scope ) {
-			$stored['filters'] = isset( $value['filters'] ) && is_array( $value['filters'] ) ? $value['filters'] : null;
+			$stored['filters'] = null;
 		}
 
 		return $stored;
@@ -144,6 +151,16 @@ final class Audience {
 						'' !== $message ? $message : __( '進階篩選條件不正確。請檢查後再儲存。', 'now-mailer' )
 					);
 				}
+				$stored['filters'] = $plan;
+			}
+		}
+
+		if ( 'advanced' !== $scope && ! self::filters_empty( $value['filters'] ?? null ) ) {
+			// Inactive advanced filters persist only when they normalize;
+			// an absent, empty, or malformed plan never blocks this save
+			// and adds no key, mirroring inactive include rules.
+			$plan = AdvancedFilters::normalize( $value['filters'] );
+			if ( ! is_wp_error( $plan ) ) {
 				$stored['filters'] = $plan;
 			}
 		}

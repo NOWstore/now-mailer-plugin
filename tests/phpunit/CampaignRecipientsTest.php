@@ -13,6 +13,7 @@ use NowCRM\Email\EmailJobRepository;
 use NowCRM\Email\Queue;
 use NowCRM\Email\SuppressionRepository;
 use NowCRM\Email\Tracking;
+use NowCRM\Email\WorkerWake;
 use NowCRM\Terms\TermRepository;
 
 /**
@@ -94,6 +95,28 @@ final class CampaignRecipientsTest extends NowCrmTestCase {
 		update_post_meta( $this->campaign, Campaigns::META_STATUS, Campaigns::STATUS_SENT );
 
 		return array( 'job' => (int) $job, 'contact' => $contact );
+	}
+
+	/**
+	 * Remove any pending wake, token and timed worker event, and forget
+	 * which slot this request owns, as a fresh request would.
+	 */
+	private function clear_worker_wake_state(): void {
+		wp_clear_scheduled_hook( Queue::HOOK );
+
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( Queue::HOOK, array(), Queue::GROUP );
+		}
+
+		foreach ( array( WorkerWake::TOKEN_HASH_OPTION, WorkerWake::TOKEN_EXP_OPTION, WorkerWake::TOKEN_SITE_OPTION, WorkerWake::PENDING_OPTION ) as $option ) {
+			delete_option( $option );
+		}
+
+		foreach ( array( 'claimed_slot', 'consumed_slot' ) as $property ) {
+			$reflection = new ReflectionProperty( WorkerWake::class, $property );
+			$reflection->setAccessible( true );
+			$reflection->setValue( null, null );
+		}
 	}
 
 	public function test_filters_and_counts_use_the_original_jobs_and_events(): void {
@@ -350,6 +373,58 @@ final class CampaignRecipientsTest extends NowCrmTestCase {
 		$this->assertSame( 1, $retried['retried'] );
 		$this->assertTrue( $retried['done'] );
 		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $this->jobs->get( $failed['job'] )['status'] );
+	}
+
+	public function test_retrying_failed_recipients_wakes_the_worker_immediately(): void {
+		wp_set_current_user( self::factory()->user->create( array( 'role' => 'administrator' ) ) );
+
+		$failed = $this->make_job( 'failed', 'retry-wake@example.test' );
+
+		$this->clear_worker_wake_state();
+
+		$http_calls = 0;
+		$blocking   = null;
+		$http       = function ( $pre, $args ) use ( &$http_calls, &$blocking ) {
+			++$http_calls;
+			$blocking = $args['blocking'] ?? null;
+
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'cookies'  => array(),
+			);
+		};
+		add_filter( 'pre_http_request', $http, 10, 3 );
+
+		try {
+			$request = new \WP_REST_Request( 'POST', '/nowcrm/v1/campaigns/' . $this->campaign . '/report-recipients/actions' );
+			$request->set_url_params( array( 'id' => $this->campaign ) );
+			$request->set_param( 'action', 'retry' );
+			$request->set_param( 'filter', 'all' );
+			$request->set_param( 'job_ids', array( $failed['job'] ) );
+			$request->set_param( 'all_matching', false );
+
+			$response = rest_do_request( $request );
+		} finally {
+			remove_filter( 'pre_http_request', $http, 10 );
+		}
+
+		$this->assertSame( 200, $response->get_status() );
+
+		$retried = (array) $response->get_data();
+
+		$this->assertSame( 'retry', $retried['action'] );
+		$this->assertSame( 1, $retried['retried'] );
+		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $this->jobs->get( $failed['job'] )['status'] );
+		$this->assertSame( 1, $http_calls, 'A retry that requeued a job must fire one immediate loopback wake.' );
+		$this->assertFalse( $blocking );
+		$this->assertGreaterThan( time(), (int) get_option( WorkerWake::PENDING_OPTION, 0 ) );
+
+		$this->clear_worker_wake_state();
 	}
 
 	public function test_all_matching_tag_action_returns_one_batch_cursor(): void {

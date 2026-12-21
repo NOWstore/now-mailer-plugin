@@ -4,7 +4,7 @@ Tags: email marketing, newsletter, crm, marketing automation, contacts
 Requires at least: 6.7
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.3.1
+Stable tag: 1.4.0
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -92,6 +92,14 @@ A message marked as sent has been accepted by your mail provider. Open counts ar
 
 == Changelog ==
 
+= 1.4.0 =
+* Replace the one-batch mail worker with a continuous single-executor delivery engine: multi-batch runs with host-aware time and memory budgets, persistent per-second throttling across batches, and a token-authenticated loopback wake with timed and cron fallbacks.
+* Track per-job dispatch phases so interrupted sends are safely requeued before dispatch and marked unknown after it, preserving provider receipts and preventing duplicate sends.
+* Make the sending master switch take effect immediately during long runs, and stop cleanly when a whole batch is deferred.
+* Fix campaign editor state races with independent catalog/template state, a single-writer autosave, and separated save, audience, and recurring feedback. Recipient reports ignore stale responses.
+* Block sending with a stale audience after reopening an incomplete draft, including recurring campaigns, and preserve valid inactive advanced filters.
+* Add worker health diagnostics (progress, failures, delivery pace, last run reason) and clearer report outcomes for unknown and failed results.
+
 = 1.3.1 =
 * Personalize subject and preheader Smartcodes in the HTML title and hidden preview text.
 
@@ -140,6 +148,9 @@ A message marked as sent has been accepted by your mail provider. Open counts ar
 * First release candidate.
 
 == Upgrade Notice ==
+
+= 1.4.0 =
+Continuous delivery upgrade. Existing campaigns, queue rows, receipts, settings, lists, and reports are kept; no action required.
 
 = 1.3.1 =
 Fixes personalized subject and preview text in rendered email HTML. Existing data and links are kept.

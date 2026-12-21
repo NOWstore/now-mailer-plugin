@@ -473,4 +473,92 @@ final class McpTest extends NowCrmTestCase {
 		$this->assertNotContains( $pending, $ids );
 	}
 
+	public function test_mcp_upsert_clears_audience_incomplete_only_when_audience_is_explicitly_provided(): void {
+		$this->set_settings( array( 'email_sending_enabled' => true, 'email_transport' => 'capture' ) );
+		$contact = $this->make_contact( array( 'status' => 'subscribed' ) );
+		$list    = $this->terms->create( TermRepository::TYPE_LIST, 'MCP Audience List ' . wp_generate_password( 6, false ) );
+		$other   = $this->terms->create( TermRepository::TYPE_LIST, 'MCP Exclude List ' . wp_generate_password( 6, false ) );
+		$this->assertIsInt( $list );
+		$this->assertIsInt( $other );
+		$this->terms->attach( $contact, $list );
+
+		$id = $this->make_campaign(
+			array(
+				'audience' => array(
+					'scope'   => 'rules',
+					'include' => array( array( 'list' => $list, 'tag' => 0, 'segment' => 0 ) ),
+					'exclude' => array(),
+				),
+			)
+		);
+		update_post_meta( $id, Campaigns::META_AUDIENCE_INCOMPLETE, '1' );
+
+		// Subject/body-only edit must NOT clear audience_incomplete.
+		$content_only = CampaignTools::upsertCampaign(
+			array(
+				'id'       => $id,
+				'revision' => Campaigns::revision( Campaigns::draft( Campaigns::get( $id ) ) ),
+				'subject'  => 'Updated subject only',
+				'html'     => '<p>Updated body only</p>',
+			)
+		);
+		$this->assertIsArray( $content_only );
+		$this->assertTrue( Campaigns::audience_incomplete( $id ) );
+		$this->assertTrue( ! empty( $content_only['draft']['audience_incomplete'] ) );
+
+		// Exclude-only audience edit must NOT clear audience_incomplete.
+		$exclude_only = CampaignTools::upsertCampaign(
+			array(
+				'id'       => $id,
+				'revision' => $content_only['revision'],
+				'audience' => array(
+					'exclude' => array( array( 'list' => $other ) ),
+				),
+			)
+		);
+		$this->assertIsArray( $exclude_only );
+		$this->assertTrue( Campaigns::audience_incomplete( $id ) );
+
+		// Explicitly supplying valid include rules for scope=rules clears audience_incomplete.
+		$fixed_rules = CampaignTools::upsertCampaign(
+			array(
+				'id'       => $id,
+				'revision' => $exclude_only['revision'],
+				'audience' => array(
+					'include' => array( array( 'list' => $list ) ),
+				),
+			)
+		);
+		$this->assertIsArray( $fixed_rules );
+		$this->assertFalse( Campaigns::audience_incomplete( $id ) );
+		$this->assertArrayNotHasKey( 'audience_incomplete', $fixed_rules['draft'] );
+
+		// Re-mark incomplete; explicitly supplying scope=all clears it and allows send.
+		update_post_meta( $id, Campaigns::META_AUDIENCE_INCOMPLETE, '1' );
+		$fixed_all = CampaignTools::upsertCampaign(
+			array(
+				'id'       => $id,
+				'revision' => Campaigns::revision( Campaigns::draft( Campaigns::get( $id ) ) ),
+				'audience' => array( 'scope' => 'all' ),
+			)
+		);
+		$this->assertIsArray( $fixed_all );
+		$this->assertFalse( Campaigns::audience_incomplete( $id ) );
+
+		$preview = CampaignTools::previewCampaign( array( 'id' => $id ) );
+		$this->assertIsArray( $preview );
+		$this->assertTrue( $preview['ready'] );
+
+		$sent = CampaignTools::changeStatus(
+			array(
+				'id'           => $id,
+				'action'       => 'send',
+				'confirm'      => true,
+				'review_token' => $preview['review_token'],
+			)
+		);
+		$this->assertNotWPError( $sent );
+		$this->assertSame( Campaigns::STATUS_SENDING, $sent['state'] );
+	}
+
 }

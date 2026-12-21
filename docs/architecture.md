@@ -121,14 +121,20 @@ Schema `2.9.0` 只做增量：`automation_runs` 保留 Cart 來源身分（`cart
 ## 4. 寄送核心
 
 1. 建立 job：`EmailJobRepository::enqueue()` 以 `job_key` 去重，重跑不會重寄。
-2. 喚醒：Action Scheduler（fallback WP-Cron）只呼叫 `Queue::run()`。
-3. claim：單一 SQL `UPDATE ... LIMIT n` 將 `queued` 改為 `sending`，帶 claim token 與 lease；
-   兩個 worker 不會拿到同一列。
-4. 寄送前重驗：Campaign／Cart 狀態、聯絡人 `subscribed`、suppression、購物車條件。
+2. 喚醒：到期工作先以短效、單次站內請求喚醒；Action Scheduler（fallback WP-Cron）
+   每分鐘保底並補救遺失喚醒。所有入口共用 `Queue` 的站台鎖與連續取批迴圈。
+3. claim：單一 SQL `UPDATE ... LIMIT n` 將 `queued` 改為 `sending`，帶每批 claim token、
+   lease 與 `dispatch_phase=claimed`；兩個 worker 不會拿到同一列。
+4. 寄送前重驗：Campaign／Cart 狀態、聯絡人 `subscribed`、suppression、購物車條件；
+   完成資格檢查後才以 CAS 把該列改為 `dispatching`，成功恰一列才可呼叫 transport。
 5. 交給 `wp_mail()`；回傳 true 只記 `accepted`，不是送達證明。
-6. 失敗：`failed` 可指數退避重試；結果不明或 lease 過期 → `unknown`，不自動重寄，需人工
-   `wp nowcrm email retry`。
-7. 節流：`email_throttle_per_second`（預設 15）＋批次上限，避免擠壓 Woo 交易信。
+6. 中斷與失敗：逾期 `claimed`（尚未交付）退回 `queued` 並回補嘗試次數，已取消／抑制
+   維持終態；`dispatching` 或舊版無階段的逾期列則記 `unknown`，不自動重寄。已確認
+   在交付前失敗者依安全重試規則處理，人工重試仍不可把 `unknown` 當一般失敗批次帶起。
+7. 節流與預算：`email_throttle_per_second`（預設 15）的下一可送時間持久化，跨批、跨
+   請求接續不歸零；正常批次目標 20 封（不超過既有批次上限），整輪以主機可用時間、
+   至少 5 秒交付預留與 70% 記憶體上限控制。後台與 CLI 的手動／強制執行都只跑單批，
+   且不因 CLI `--force` 變更全站寄送開關。
 
 ### 4.1 購物車單一 owner 與來源執行身分
 

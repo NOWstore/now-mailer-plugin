@@ -15,6 +15,7 @@ use NowCRM\Email\EmailJobRepository;
 use NowCRM\Email\Queue;
 use NowCRM\Email\SuppressionRepository;
 use NowCRM\Email\Tracking;
+use NowCRM\Email\WorkerWake;
 use NowCRM\Support\Schema;
 
 /**
@@ -47,6 +48,28 @@ final class ContactEmailTest extends NowCrmTestCase {
 		wp_set_current_user( 0 );
 
 		parent::tear_down();
+	}
+
+	/**
+	 * Remove any pending wake, token and timed worker event, and forget
+	 * which slot this request owns, as a fresh request would.
+	 */
+	private function clear_worker_wake_state(): void {
+		wp_clear_scheduled_hook( Queue::HOOK );
+
+		if ( function_exists( 'as_unschedule_all_actions' ) ) {
+			as_unschedule_all_actions( Queue::HOOK, array(), Queue::GROUP );
+		}
+
+		foreach ( array( WorkerWake::TOKEN_HASH_OPTION, WorkerWake::TOKEN_EXP_OPTION, WorkerWake::TOKEN_SITE_OPTION, WorkerWake::PENDING_OPTION ) as $option ) {
+			delete_option( $option );
+		}
+
+		foreach ( array( 'claimed_slot', 'consumed_slot' ) as $property ) {
+			$reflection = new ReflectionProperty( WorkerWake::class, $property );
+			$reflection->setAccessible( true );
+			$reflection->setValue( null, null );
+		}
 	}
 
 	public function test_history_is_scoped_to_the_contact_and_never_leaks_other_jobs(): void {
@@ -253,6 +276,52 @@ final class ContactEmailTest extends NowCrmTestCase {
 		$this->assertStringContainsString( 'Hello Alice', $preview['html'] );
 
 		$this->assertSame( array(), get_option( EmailDispatcher::CAPTURE_OPTION, array() ) );
+	}
+
+	public function test_one_off_send_wakes_the_worker_immediately(): void {
+		$contact = $this->make_contact( array( 'email' => 'one-off-wake@example.test' ) );
+
+		$this->clear_worker_wake_state();
+
+		$http_calls = 0;
+		$blocking   = null;
+		$http       = function ( $pre, $args ) use ( &$http_calls, &$blocking ) {
+			++$http_calls;
+			$blocking = $args['blocking'] ?? null;
+
+			return array(
+				'headers'  => array(),
+				'body'     => '',
+				'response' => array(
+					'code'    => 200,
+					'message' => 'OK',
+				),
+				'cookies'  => array(),
+			);
+		};
+		add_filter( 'pre_http_request', $http, 10, 3 );
+
+		try {
+			$job_id = ( new ContactHistory() )->queue_one_off(
+				$contact,
+				array(
+					'subject'    => 'Wake check',
+					'body'       => '<p>Must wake the worker.</p>',
+					'request_id' => wp_generate_uuid4(),
+				),
+				$this->actor
+			);
+		} finally {
+			remove_filter( 'pre_http_request', $http, 10 );
+		}
+
+		$this->assertIsInt( $job_id );
+		$this->assertSame( EmailJobRepository::STATUS_QUEUED, $this->jobs->get( (int) $job_id )['status'] );
+		$this->assertSame( 1, $http_calls, 'A queued one-off send must fire one immediate loopback wake.' );
+		$this->assertFalse( $blocking );
+		$this->assertGreaterThan( time(), (int) get_option( WorkerWake::PENDING_OPTION, 0 ) );
+
+		$this->clear_worker_wake_state();
 	}
 
 	public function test_one_off_stays_queued_without_mail_when_sending_is_disabled(): void {

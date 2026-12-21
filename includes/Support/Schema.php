@@ -12,7 +12,7 @@ defined( 'ABSPATH' ) || exit;
 final class Schema {
 
 	public const VERSION_OPTION = 'nowcrm_schema_version';
-	public const VERSION        = '2.9.0';
+	public const VERSION        = '2.10.0';
 
 	/**
 	 * Every table owned by the plugin, keyed by short name.
@@ -301,6 +301,7 @@ final class Schema {
 			max_attempts smallint(6) unsigned NOT NULL default 3,
 			claim_token varchar(64) NULL default NULL,
 			claimed_at datetime NULL default NULL,
+			dispatch_phase varchar(20) NULL default NULL,
 			lease_expires_at datetime NULL default NULL,
 			last_error text NULL,
 			message_id varchar(191) NULL default NULL,
@@ -659,7 +660,7 @@ final class Schema {
 
 		$required = array(
 			$runs       => array( 'entry_key', 'source_key', 'cart_id', 'cart_version' ),
-			$jobs       => array( 'source_key', 'run_id', 'delivery_status', 'delivery_at', 'delivery_error', 'ses_correlation' ),
+			$jobs       => array( 'source_key', 'run_id', 'dispatch_phase', 'delivery_status', 'delivery_at', 'delivery_error', 'ses_correlation' ),
 			$carts      => array( 'activity_order_ms' ),
 			$ses_events => array( 'status', 'matched_recipients', 'processed' ),
 		);

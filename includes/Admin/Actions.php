@@ -386,7 +386,7 @@ final class Actions {
 			self::redirect( Menu::EMAIL_SLUG, 'queue_disabled', $return );
 		}
 
-		( new Queue() )->run();
+		( new Queue() )->run_once();
 
 		self::redirect( Menu::EMAIL_SLUG, 'queue_processed', $return );
 	}
@@ -414,7 +414,7 @@ final class Actions {
 			self::redirect( Menu::EMAIL_SLUG, 'job_retry_failed', $return );
 		}
 
-		Queue::schedule( 1 );
+		Queue::schedule( 0 );
 
 		self::redirect( Menu::EMAIL_SLUG, 'job_retried', $return );
 	}

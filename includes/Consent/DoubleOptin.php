@@ -23,6 +23,7 @@ use NowCRM\Contacts\ContactRepository;
 use NowCRM\Contacts\Status;
 use NowCRM\Email\EmailJobRepository;
 use NowCRM\Email\EmailRenderer;
+use NowCRM\Email\Queue;
 use NowCRM\Email\SuppressionRepository;
 use NowCRM\Terms\TermRepository;
 use WP_Error;
@@ -225,6 +226,8 @@ final class DoubleOptin {
 		}
 
 		Config::pending_set( $contact_id, $email, $this->clean_lists( $list_ids ) );
+
+		Queue::schedule( 0 );
 
 		return array(
 			'ok'     => true,

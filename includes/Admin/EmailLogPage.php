@@ -1142,6 +1142,19 @@ final class EmailLogPage {
 	}
 
 	/**
+	 * Human label for a worker tick source; unknown sources show a dash.
+	 */
+	private static function worker_source_label( string $source ): string {
+		$labels = array(
+			'manual'     => __( '手動執行', 'now-mailer' ),
+			'background' => __( '背景喚醒接續', 'now-mailer' ),
+			'cron'       => __( '排程', 'now-mailer' ),
+		);
+
+		return $labels[ $source ] ?? __( '—', 'now-mailer' );
+	}
+
+	/**
 	 * Settings-only worker diagnostics. The worker action itself re-checks the
 	 * same capability and nonce, so this page never grants it. Rendering only
 	 * reads health and counters; it never runs or schedules the worker.
@@ -1191,6 +1204,34 @@ final class EmailLogPage {
 					<strong><?php echo esc_html( null === $health['last_success_at'] ? __( '尚未記錄', 'now-mailer' ) : self::format_time( (int) $health['last_success_at'] ) ); ?></strong>
 				</li>
 				<li>
+					<span><?php esc_html_e( '最後交付進展', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( null === $health['last_progress_at'] ? __( '尚未記錄', 'now-mailer' ) : self::format_time( (int) $health['last_progress_at'] ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '最近一輪交付量', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) $health['progress'] ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '每分鐘交付量（最近一輪）', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( null === $health['delivery_per_minute'] ? __( '—', 'now-mailer' ) : number_format_i18n( (float) $health['delivery_per_minute'], 2 ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '單封交付耗時（累計平均）', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( null === $health['per_delivery_ms'] ? __( '—', 'now-mailer' ) : number_format_i18n( (float) $health['per_delivery_ms'], 2 ) . ' ms' ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '最近一輪批間等待', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) $health['batch_wait_ms'] ) . ' ms' ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '接續方式（最近一輪）', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( self::worker_source_label( (string) $health['source'] ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '停止原因（最近一輪）', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( '' !== (string) $health['reason'] ? (string) $health['reason'] : __( '—', 'now-mailer' ) ); ?></strong>
+				</li>
+				<li>
 					<span><?php esc_html_e( '下次排程', 'now-mailer' ); ?></span>
 					<strong><?php echo esc_html( null === $health['next_scheduled_at'] ? __( '未排程', 'now-mailer' ) : self::format_time( (int) $health['next_scheduled_at'] ) ); ?></strong>
 				</li>
@@ -1205,6 +1246,30 @@ final class EmailLogPage {
 				<li>
 					<span><?php esc_html_e( '待寄送', 'now-mailer' ); ?></span>
 					<strong><?php echo esc_html( number_format_i18n( (int) ( $stats[ EmailJobRepository::STATUS_QUEUED ] ?? 0 ) ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '寄送中', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) ( $stats[ EmailJobRepository::STATUS_SENDING ] ?? 0 ) ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '已交付郵件系統', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) ( $stats[ EmailJobRepository::STATUS_ACCEPTED ] ?? 0 ) ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '失敗', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) ( $stats[ EmailJobRepository::STATUS_FAILED ] ?? 0 ) ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '結果待確認', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) ( $stats[ EmailJobRepository::STATUS_UNKNOWN ] ?? 0 ) ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '已抑制', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) ( $stats[ EmailJobRepository::STATUS_SUPPRESSED ] ?? 0 ) ) ); ?></strong>
+				</li>
+				<li>
+					<span><?php esc_html_e( '已取消', 'now-mailer' ); ?></span>
+					<strong><?php echo esc_html( number_format_i18n( (int) ( $stats[ EmailJobRepository::STATUS_CANCELLED ] ?? 0 ) ) ); ?></strong>
 				</li>
 				<li>
 					<span><?php esc_html_e( '到期可處理', 'now-mailer' ); ?></span>
@@ -1245,6 +1310,15 @@ final class EmailLogPage {
 					<strong><?php esc_html_e( 'DISABLE_WP_CRON 已定義。', 'now-mailer' ); ?></strong>
 					<?php esc_html_e( '站台已關閉頁面觸發的 WP-Cron。請確認伺服器有定期執行 wp-cron.php。', 'now-mailer' ); ?>
 				</p>
+			<?php endif; ?>
+
+			<?php if ( $health['stalled'] ) : ?>
+				<p class="description">
+					<strong><?php esc_html_e( '有到期工作，但最近沒有交付進展。', 'now-mailer' ); ?></strong>
+					<?php esc_html_e( '這不是「沒有到期工作」：請檢查排程是否逾時、寄送是否仍開啟，以及上方停止原因。', 'now-mailer' ); ?>
+				</p>
+			<?php elseif ( $health['idle'] ) : ?>
+				<p class="description"><?php esc_html_e( '目前沒有到期工作，佇列沒有停滯。', 'now-mailer' ); ?></p>
 			<?php endif; ?>
 
 			<?php if ( $sending && null === $health['last_success_at'] ) : ?>
