@@ -4,7 +4,7 @@ Tags: email marketing, newsletter, crm, marketing automation, contacts
 Requires at least: 6.7
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.4.0
+Stable tag: 1.4.1
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -66,6 +66,10 @@ A smart link can update a known contact's lists or tags and redirect the visitor
 
 == Frequently Asked Questions ==
 
+= How do I know whether a campaign reached everyone? =
+
+Open the campaign report and check the recipient results. A completed campaign may include failures or suppressed addresses. Accepted means the mail service took the message for processing. For unknown results, check the provider logs before considering another send to avoid duplicates.
+
 = Does it work without WooCommerce? =
 
 Yes. Contacts, newsletters, forms, and automations work with a WordPress site. Connect WooCommerce for order sync and abandoned-cart reminders.
@@ -91,6 +95,9 @@ In the NOW Mailer menu, open the MCP settings for AI tools. MCP requires a site 
 A message marked as sent has been accepted by your mail provider. Open counts are estimates because email apps may preload tracking images. Amazon SES delivery notifications can add delivery, bounce, and complaint details.
 
 == Changelog ==
+
+= 1.4.1 =
+* Clarify how to check delivery results and handle messages with an unknown outcome. Sending behavior is unchanged.
 
 = 1.4.0 =
 * Replace the one-batch mail worker with a continuous single-executor delivery engine: multi-batch runs with host-aware time and memory budgets, persistent per-second throttling across batches, and a token-authenticated loopback wake with timed and cron fallbacks.
@@ -148,6 +155,9 @@ A message marked as sent has been accepted by your mail provider. Open counts ar
 * First release candidate.
 
 == Upgrade Notice ==
+
+= 1.4.1 =
+Documentation and packaging update. Existing campaigns and queued messages stay in place.
 
 = 1.4.0 =
 Continuous delivery upgrade. Existing campaigns, queue rows, receipts, settings, lists, and reports are kept; no action required.
