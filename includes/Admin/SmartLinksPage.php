@@ -72,12 +72,7 @@ final class SmartLinksPage {
 			return;
 		}
 
-		wp_enqueue_style(
-			'nowcrm-admin',
-			plugins_url( 'assets/css/admin.css', NOWCRM_FILE ),
-			array(),
-			NOWCRM_VERSION
-		);
+		Menu::enqueue_styles();
 
 		wp_add_inline_style( 'nowcrm-admin', self::styles() );
 	}

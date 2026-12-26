@@ -63,12 +63,7 @@ final class FormsPage {
 			return;
 		}
 
-		wp_enqueue_style(
-			'nowcrm-admin',
-			plugins_url( 'assets/css/admin.css', NOWCRM_FILE ),
-			array(),
-			NOWCRM_VERSION
-		);
+		Menu::enqueue_styles();
 
 		$form_id = absint( Menu::query( 'form' ) );
 		$view    = sanitize_key( Menu::query( 'view' ) );

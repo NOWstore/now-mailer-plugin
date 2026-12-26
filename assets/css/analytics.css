@@ -10,7 +10,7 @@
 
 .nowcrm-analytics .nowcrm-contacts__head h1 {
 	padding: 0;
-	font-size: 23px;
+	font-size: clamp(24px, 2vw, 28px);
 	font-weight: 600;
 	line-height: 1.3;
 }
@@ -18,7 +18,7 @@
 .nowcrm-analytics :is(.nowcrm-contacts__toolbar, .nowcrm-contacts-filters, .nowcrm-analytics__filter-fields) .button {
 	box-sizing: border-box;
 	border-color: var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	background: var(--nowcrm-surface);
 	color: var(--nowcrm-ink);
 	box-shadow: none;
@@ -36,13 +36,13 @@
 
 .nowcrm-analytics :is(.nowcrm-contacts__toolbar, .nowcrm-contacts-filters) .button-primary,
 .nowcrm-analytics .nowcrm-analytics__filter-fields .button[aria-current="true"] {
-	border-color: var(--nowcrm-ink);
-	background: var(--nowcrm-ink);
+	border-color: var(--now-ui-action);
+	background: var(--now-ui-action);
 	color: var(--nowcrm-surface);
 }
 
 .nowcrm-analytics :is(.nowcrm-contacts__toolbar, .nowcrm-contacts-filters) .button-primary:hover {
-	background: #303333;
+	background: var(--now-ui-hover);
 }
 
 .nowcrm-analytics .nowcrm-analytics__filter-fields .button {
@@ -51,20 +51,20 @@
 }
 
 .nowcrm-analytics .nowcrm-analytics__filter-fields .button[aria-current="true"]:hover {
-	background: #303333;
+	background: var(--now-ui-hover);
 }
 
-.nowcrm-analytics a:not(.button, .nowcrm-contact-tabs__item) {
-	color: var(--nowcrm-ink);
+.nowcrm-analytics a:not(.button, .nowcrm-contact-tabs__item, .nowcrm-dash__tab, .nowcrm-dash__kpi) {
+	color: var(--now-ui-action);
 	text-underline-offset: 0.18em;
 }
 
-.nowcrm-analytics a:not(.button, .nowcrm-contact-tabs__item):hover {
+.nowcrm-analytics a:not(.button, .nowcrm-contact-tabs__item, .nowcrm-dash__tab, .nowcrm-dash__kpi):hover {
 	text-decoration: underline;
 }
 
 .nowcrm-analytics :is(a, button, summary, input, select, [tabindex]):focus-visible {
-	outline: 2px solid var(--nowcrm-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 2px;
 	box-shadow: none;
 }
@@ -96,7 +96,7 @@
 	margin-block: 16px;
 	padding: 16px;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 	background: var(--nowcrm-surface);
 }
 
@@ -137,7 +137,7 @@
 	margin: 0;
 	padding: 10px 12px;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 	background: var(--nowcrm-canvas);
 	text-decoration: none;
 }
@@ -219,8 +219,8 @@
 	min-height: 32px;
 	max-width: 100%;
 	margin: 0;
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	background-color: var(--nowcrm-surface);
 	color: var(--nowcrm-ink);
 }
@@ -321,7 +321,7 @@
 	min-width: 0;
 	padding: 14px 16px;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 	background: var(--nowcrm-surface);
 	text-decoration: none;
 	transition: border-color var(--nowcrm-duration-hover) ease;
@@ -368,7 +368,7 @@
 	gap: 4px;
 	padding: 3px;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	background: var(--nowcrm-canvas);
 }
 
@@ -377,7 +377,7 @@
 	align-items: center;
 	min-height: 28px;
 	padding: 0 10px;
-	border-radius: 3px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-muted);
 	font-size: 12px;
 	font-weight: 500;
@@ -390,7 +390,7 @@
 }
 
 .nowcrm-dash__tab[aria-current="true"] {
-	background: var(--nowcrm-ink);
+	background: var(--now-ui-action);
 	color: var(--nowcrm-surface);
 }
 
@@ -490,11 +490,11 @@
 }
 
 .nowcrm-dash__progress--secondary::-webkit-progress-value {
-	background: #444748;
+	background: var(--now-ui-secondary);
 }
 
 .nowcrm-dash__progress--secondary::-moz-progress-bar {
-	background: #444748;
+	background: var(--now-ui-secondary);
 }
 
 .nowcrm-dash__progress--muted::-webkit-progress-value {
@@ -518,7 +518,7 @@
 	gap: 2px;
 	padding: 10px;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 	background: var(--nowcrm-canvas);
 }
 
@@ -572,7 +572,7 @@
 	min-width: 0;
 	padding: 6px 8px;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	background: var(--nowcrm-canvas);
 	font-size: 12px;
 	text-decoration: none;

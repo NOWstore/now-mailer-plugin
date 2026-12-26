@@ -4,7 +4,7 @@ Tags: email marketing, newsletter, crm, marketing automation, contacts
 Requires at least: 6.7
 Tested up to: 7.2
 Requires PHP: 8.3
-Stable tag: 1.4.1
+Stable tag: 1.4.2
 License: GPLv2 or later
 License URI: https://www.gnu.org/licenses/gpl-2.0.html
 
@@ -96,6 +96,9 @@ A message marked as sent has been accepted by your mail provider. Open counts ar
 
 == Changelog ==
 
+= 1.4.2 =
+* Updated the Mailer dashboard, contact lists, forms and workflow editors with consistent NOW typography, colors and controls.
+
 = 1.4.1 =
 * Clarify how to check delivery results and handle messages with an unknown outcome. Sending behavior is unchanged.
 
@@ -155,6 +158,9 @@ A message marked as sent has been accepted by your mail provider. Open counts ar
 * First release candidate.
 
 == Upgrade Notice ==
+
+= 1.4.2 =
+Admin styling update. No configuration changes are needed.
 
 = 1.4.1 =
 Documentation and packaging update. Existing campaigns and queued messages stay in place.

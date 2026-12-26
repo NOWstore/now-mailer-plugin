@@ -2,8 +2,8 @@
 
 .nowcrm-wrap .nowcrm-panel {
 	background: #fff;
-	border: 1px solid #dcdcde;
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-line);
+	border-radius: var(--now-ui-card-radius);
 	padding: 12px 16px 16px;
 	margin: 16px 0;
 }
@@ -18,15 +18,15 @@
 }
 
 .nowcrm-wrap .nowcrm-panel--hint {
-	background: #f6f7f7;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-panel--hint pre {
 	margin: 0;
 	padding: 12px;
-	background: #1d2327;
-	color: #f0f0f1;
-	border-radius: 4px;
+	background: var(--now-ui-ink);
+	color: var(--now-ui-line);
+	border-radius: var(--now-ui-radius);
 	overflow-x: auto;
 }
 
@@ -55,13 +55,13 @@
 	margin: 16px 0 0;
 	padding: 12px;
 	background: #fff;
-	border: 1px solid #dcdcde;
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-line);
+	border-radius: var(--now-ui-card-radius);
 }
 
 .nowcrm-wrap .nowcrm-total {
 	margin: 12px 0 4px;
-	color: #50575e;
+	color: var(--now-ui-muted);
 }
 
 .nowcrm-wrap .nowcrm-grid {
@@ -93,7 +93,7 @@
 	justify-content: space-between;
 	gap: 12px;
 	padding: 6px 0;
-	border-bottom: 1px solid #f0f0f1;
+	border-bottom: 1px solid var(--now-ui-line);
 }
 
 .nowcrm-wrap .nowcrm-meta li:last-child {
@@ -101,7 +101,7 @@
 }
 
 .nowcrm-wrap .nowcrm-meta span {
-	color: #50575e;
+	color: var(--now-ui-muted);
 }
 
 .nowcrm-wrap .nowcrm-meta strong {
@@ -134,26 +134,26 @@
 	padding: 2px 8px;
 	border-radius: 999px;
 	font-size: 12px;
-	background: #f0f0f1;
-	color: #1d2327;
+	background: var(--now-ui-line);
+	color: var(--now-ui-ink);
 	white-space: nowrap;
 }
 
 .nowcrm-wrap .nowcrm-badge--subscribed {
-	background: #d1f0d8;
-	color: #0a4b1e;
+	background: var(--now-ui-success-bg);
+	color: var(--now-ui-success);
 }
 
 .nowcrm-wrap .nowcrm-badge--unsubscribed,
 .nowcrm-wrap .nowcrm-badge--bounced,
 .nowcrm-wrap .nowcrm-badge--complained {
-	background: #fcf0f1;
-	color: #8a1f11;
+	background: var(--now-ui-danger-bg);
+	color: var(--now-ui-danger);
 }
 
 .nowcrm-wrap .nowcrm-badge--transactional {
 	background: #f0f6fc;
-	color: #0a4b78;
+	color: var(--now-ui-action);
 }
 
 .nowcrm-wrap .nowcrm-terms {
@@ -199,15 +199,15 @@
 	margin: 0;
 }
 
-/* Campaign list — Executive Monochrome. */
+/* Campaign list — NOW. */
 
 .nowcrm-wrap {
-	--nowcrm-ink: #1a1c1c;
-	--nowcrm-muted: #747878;
-	--nowcrm-line: #e5e5e5;
-	--nowcrm-surface: #ffffff;
-	--nowcrm-canvas: #f9f9f9;
-	--nowcrm-success: #1fb34a;
+	--nowcrm-ink: var(--now-ui-ink);
+	--nowcrm-muted: var(--now-ui-muted);
+	--nowcrm-line: var(--now-ui-line);
+	--nowcrm-surface: var(--now-ui-surface);
+	--nowcrm-canvas: var(--now-ui-canvas);
+	--nowcrm-success: var(--now-ui-success);
 	--nowcrm-ease-out: cubic-bezier(0.23, 1, 0.32, 1);
 	--nowcrm-ease-in-out: cubic-bezier(0.77, 0, 0.175, 1);
 	--nowcrm-ease-drawer: cubic-bezier(0.32, 0.72, 0, 1);
@@ -236,7 +236,7 @@
 }
 
 .nowcrm-wrap :where(a, button, summary, [role="button"]):focus-visible {
-	outline: 2px solid var(--nowcrm-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 2px;
 }
 
@@ -262,7 +262,7 @@
 .nowcrm-wrap .nowcrm-campaigns__head h1 {
 	margin: 0;
 	color: var(--nowcrm-ink);
-	font-size: 24px;
+	font-size: clamp(24px, 2vw, 28px);
 	font-weight: 600;
 	letter-spacing: -0.02em;
 	line-height: 32px;
@@ -273,7 +273,7 @@
 .nowcrm-wrap .nowcrm-campaigns__empty .button,
 .nowcrm-wrap .nowcrm-campaigns__submit .button-primary,
 .nowcrm-wrap .nowcrm-drawer__footer .button {
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	box-shadow: none;
 	text-shadow: none;
 }
@@ -283,8 +283,8 @@
 .nowcrm-wrap .nowcrm-drawer__footer .button-primary {
 	min-height: 32px;
 	padding: 0 14px;
-	background: var(--nowcrm-ink);
-	border: 1px solid var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border: 1px solid var(--now-ui-action);
 	color: #ffffff;
 	font-size: 14px;
 	line-height: 30px;
@@ -293,16 +293,16 @@
 .nowcrm-wrap .nowcrm-campaigns__head .button-primary:hover,
 .nowcrm-wrap .nowcrm-campaigns__submit .button-primary:hover,
 .nowcrm-wrap .nowcrm-drawer__footer .button-primary:hover {
-	background: #333333;
-	border-color: #333333;
+	background: var(--now-ui-hover);
+	border-color: var(--now-ui-hover);
 	color: #ffffff;
 }
 
 .nowcrm-wrap .nowcrm-campaigns__head .button-primary:focus,
 .nowcrm-wrap .nowcrm-campaigns__submit .button-primary:focus,
 .nowcrm-wrap .nowcrm-drawer__footer .button-primary:focus {
-	border-color: var(--nowcrm-ink);
-	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--nowcrm-ink);
+	border-color: var(--now-ui-action);
+	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--now-ui-action);
 	outline: 2px solid transparent;
 }
 
@@ -315,8 +315,8 @@
 }
 
 .nowcrm-wrap .nowcrm-campaigns__empty .button:hover {
-	background: #f5f5f5;
-	border-color: #d4d4d4;
+	background: var(--now-ui-canvas);
+	border-color: var(--now-ui-line);
 	color: var(--nowcrm-ink);
 }
 
@@ -333,8 +333,8 @@
 	min-height: 32px;
 	padding: 4px 10px;
 	background: var(--nowcrm-surface);
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	box-shadow: none;
 	color: var(--nowcrm-ink);
 	font-size: 13px;
@@ -362,8 +362,8 @@
 }
 
 .nowcrm-wrap .nowcrm-campaigns__toolbar .button:hover {
-	background: #f5f5f5;
-	border-color: #d4d4d4;
+	background: var(--now-ui-canvas);
+	border-color: var(--now-ui-line);
 	color: var(--nowcrm-ink);
 }
 
@@ -384,19 +384,19 @@
 	min-height: 28px;
 	padding: 0 8px;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 12px;
 	text-decoration: none;
 }
 
 .nowcrm-wrap .nowcrm-campaigns__pagination .page-numbers:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-campaigns__pagination .page-numbers.current {
-	background: var(--nowcrm-ink);
-	border-color: var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 	color: #ffffff;
 }
 
@@ -405,7 +405,7 @@
 	padding: 0;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 	box-shadow: none;
 	overflow: hidden;
 }
@@ -433,7 +433,7 @@
 
 .nowcrm-wrap .nowcrm-campaigns__table td {
 	padding: 12px 16px;
-	border-bottom: 1px solid #ededed;
+	border-bottom: 1px solid var(--now-ui-line);
 	vertical-align: middle;
 }
 
@@ -446,7 +446,7 @@
 }
 
 .nowcrm-wrap .nowcrm-campaigns__table tbody tr:hover td {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-campaigns__table .num {
@@ -467,7 +467,7 @@
 }
 
 .nowcrm-wrap .nowcrm-campaigns__link:focus-visible {
-	outline: 2px solid var(--nowcrm-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 2px;
 }
 
@@ -483,7 +483,7 @@
 }
 
 .nowcrm-wrap .nowcrm-campaigns__audience {
-	color: #444748;
+	color: var(--now-ui-secondary);
 }
 
 .nowcrm-wrap .nowcrm-campaigns__rate {
@@ -529,7 +529,7 @@
 	padding: 40px 24px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 	text-align: center;
 }
 
@@ -570,25 +570,25 @@
 	padding: 0 10px;
 	border: 1px solid transparent;
 	border-radius: 999px;
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 13px;
 	line-height: 28px;
 	text-decoration: none;
 }
 
 .nowcrm-wrap .nowcrm-campaigns__filter:hover {
-	background: #f3f3f3;
+	background: var(--now-ui-canvas);
 	color: var(--nowcrm-ink);
 }
 
 .nowcrm-wrap .nowcrm-campaigns__filter.is-current {
-	background: var(--nowcrm-ink);
-	border-color: var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 	color: #ffffff;
 }
 
 .nowcrm-wrap .nowcrm-campaigns__filter:focus-visible {
-	outline: 2px solid var(--nowcrm-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 2px;
 }
 
@@ -671,7 +671,7 @@
 }
 
 .nowcrm-wrap .nowcrm-campaigns__separator {
-	color: #c4c7c7;
+	color: var(--now-ui-line);
 }
 
 .nowcrm-wrap .nowcrm-campaigns__row-actions {
@@ -691,7 +691,7 @@
 	padding: 0;
 	background: none;
 	border: 0;
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font: inherit;
 	font-size: 12px;
 	line-height: 16px;
@@ -706,12 +706,12 @@
 }
 
 .nowcrm-wrap .nowcrm-campaigns__row-action:focus-visible {
-	outline: 2px solid var(--nowcrm-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 2px;
 }
 
 .nowcrm-wrap .nowcrm-campaigns__row-action--danger:hover {
-	color: #b32d2e;
+	color: var(--now-ui-danger);
 }
 
 .nowcrm-wrap .nowcrm-campaigns__aside {
@@ -741,7 +741,7 @@
 	padding: 16px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 }
 
 .nowcrm-wrap .nowcrm-campaigns__create h2 {
@@ -778,8 +778,8 @@
 	min-height: 34px;
 	padding: 6px 10px;
 	background: var(--nowcrm-surface);
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	box-shadow: none;
 	color: var(--nowcrm-ink);
 	font-size: 14px;
@@ -798,8 +798,8 @@
 	min-height: 34px;
 	padding: 4px 28px 4px 10px;
 	background: var(--nowcrm-surface);
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	box-shadow: none;
 	color: var(--nowcrm-ink);
 	font-size: 14px;
@@ -846,7 +846,7 @@
 	padding: 14px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 	color: var(--nowcrm-ink);
 	cursor: pointer;
 	font-size: 14px;
@@ -854,12 +854,12 @@
 }
 
 .nowcrm-wrap .nowcrm-mode-card:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-mode-card:has(input:checked) {
 	background: var(--nowcrm-canvas);
-	border-color: var(--nowcrm-ink);
+	border-color: var(--now-ui-action);
 }
 
 .nowcrm-wrap .nowcrm-mode-card input[type="radio"] {
@@ -876,13 +876,13 @@
 	height: 36px;
 	background: var(--nowcrm-canvas);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 }
 
 .nowcrm-wrap .nowcrm-mode-card:has(input:checked) .nowcrm-mode-card__icon {
-	background: var(--nowcrm-ink);
-	border-color: var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 	color: #ffffff;
 }
 
@@ -967,7 +967,7 @@
 	padding: 4px;
 	background: none;
 	border: 0;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-muted);
 	cursor: pointer;
 }
@@ -1025,7 +1025,7 @@
 }
 
 .nowcrm-wrap .nowcrm-drawer__footer .button:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 	border-color: var(--nowcrm-line);
 	color: var(--nowcrm-ink);
 }
@@ -1038,7 +1038,7 @@
 	padding: 10px 12px;
 	background: var(--nowcrm-canvas);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-muted);
 	font-size: 12px;
 	line-height: 18px;
@@ -1161,13 +1161,13 @@ body.nowcrm-content-editor .nowcrm-content-editor__bar {
 	gap: 10px;
 	padding: 10px 12px;
 	background: #fff;
-	border: 1px solid #c3c4c7;
-	border-radius: 6px;
+	border: 1px solid var(--now-ui-line);
+	border-radius: var(--now-ui-radius);
 	box-shadow: 0 4px 18px rgba(0, 0, 0, 0.16);
 }
 body.nowcrm-content-editor .nowcrm-content-editor__status {
 	max-width: 320px;
-	color: #b32d2e;
+	color: var(--now-ui-danger);
 	font-size: 12px;
 }
 body.nowcrm-content-editor .editor-post-publish-button__button,
@@ -1267,7 +1267,7 @@ body.nowcrm-content-editor .edit-post-layout {
 }
 
 .nowcrm-wrap .nowcrm-contact-tabs__item[aria-current="page"] {
-	color: var(--nowcrm-ink);
+	color: var(--now-ui-action);
 }
 
 .nowcrm-wrap .nowcrm-contact-tabs__item[aria-current="page"]::after {
@@ -1276,7 +1276,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	bottom: -1px;
 	left: 12px;
 	height: 2px;
-	background: var(--nowcrm-ink);
+	background: var(--now-ui-action);
 	content: "";
 }
 
@@ -1325,13 +1325,13 @@ body.nowcrm-content-editor .edit-post-layout {
 	padding: 4px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	box-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.08);
 }
 
 .nowcrm-wrap .nowcrm-more__menu a {
 	padding: 8px 10px;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	text-decoration: none;
 }
@@ -1381,20 +1381,20 @@ body.nowcrm-content-editor .edit-post-layout {
 	min-height: 32px;
 	margin: 0;
 	background: var(--nowcrm-surface);
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 }
 
 .nowcrm-wrap .nowcrm-field input:focus,
 .nowcrm-wrap .nowcrm-field select:focus {
-	border-color: var(--nowcrm-ink);
-	box-shadow: 0 0 0 1px var(--nowcrm-ink);
+	border-color: var(--now-ui-action);
+	box-shadow: 0 0 0 1px var(--now-ui-action);
 	outline: 0;
 }
 
 .nowcrm-wrap .nowcrm-field input[aria-invalid="true"] {
-	border-color: #ba1a1a;
+	border-color: var(--now-ui-danger);
 }
 
 .nowcrm-wrap .nowcrm-field--status {
@@ -1405,7 +1405,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	margin: 0 0 16px;
 	padding: 0;
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 }
 
 .nowcrm-wrap .nowcrm-drawer__section > summary {
@@ -1450,14 +1450,14 @@ body.nowcrm-content-editor .edit-post-layout {
 }
 
 .nowcrm-wrap .nowcrm-badge--pending {
-	background: #f3f3f3;
-	color: #444748;
+	background: var(--now-ui-canvas);
+	color: var(--now-ui-secondary);
 }
 
 .nowcrm-wrap .nowcrm-badge--spammed {
-	background: #ffdad6;
-	border-color: #ffdad6;
-	color: #93000a;
+	background: var(--now-ui-danger-bg);
+	border-color: var(--now-ui-danger-bg);
+	color: var(--now-ui-danger);
 }
 
 @media (max-width: 782px) {
@@ -1513,8 +1513,8 @@ body.nowcrm-content-editor .edit-post-layout {
 /* Contacts primary actions: later generic drawer .button rules must not lighten them */
 .nowcrm-wrap #nowcrm-contact-drawer .nowcrm-drawer__footer .button-primary,
 .nowcrm-wrap [data-nowcrm-open-contact].button-primary {
-	background: var(--nowcrm-ink);
-	border: 1px solid var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border: 1px solid var(--now-ui-action);
 	color: #ffffff;
 }
 
@@ -1522,14 +1522,14 @@ body.nowcrm-content-editor .edit-post-layout {
 .nowcrm-wrap #nowcrm-contact-drawer .nowcrm-drawer__footer .button-primary:focus,
 .nowcrm-wrap [data-nowcrm-open-contact].button-primary:hover,
 .nowcrm-wrap [data-nowcrm-open-contact].button-primary:focus {
-	background: #333333;
-	border-color: #333333;
+	background: var(--now-ui-hover);
+	border-color: var(--now-ui-hover);
 	color: #ffffff;
 }
 
 .nowcrm-wrap #nowcrm-contact-drawer .nowcrm-drawer__footer .button-primary:focus,
 .nowcrm-wrap [data-nowcrm-open-contact].button-primary:focus {
-	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--nowcrm-ink);
+	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--now-ui-action);
 	outline: 0;
 }
 
@@ -1549,7 +1549,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	padding: 10px 12px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 }
 
 .nowcrm-wrap .nowcrm-contacts-search {
@@ -1567,16 +1567,16 @@ body.nowcrm-content-editor .edit-post-layout {
 	margin: 0;
 	padding: 0 10px;
 	background: var(--nowcrm-surface);
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 14px;
 }
 
 .nowcrm-wrap .nowcrm-contacts-search input[type="search"]:focus,
 .nowcrm-wrap .nowcrm-contacts-status select:focus {
-	border-color: var(--nowcrm-ink);
-	box-shadow: 0 0 0 1px var(--nowcrm-ink);
+	border-color: var(--now-ui-action);
+	box-shadow: 0 0 0 1px var(--now-ui-action);
 	outline: 0;
 }
 
@@ -1586,8 +1586,8 @@ body.nowcrm-content-editor .edit-post-layout {
 	max-width: 190px;
 	margin: 0;
 	background: var(--nowcrm-surface);
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 13px;
 }
@@ -1600,19 +1600,19 @@ body.nowcrm-content-editor .edit-post-layout {
 	line-height: 30px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 13px;
 }
 
 .nowcrm-wrap .nowcrm-contacts-filters .button:hover,
 .nowcrm-wrap .nowcrm-advanced-actions .button:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-contacts-filters .button-primary {
-	background: var(--nowcrm-ink);
-	border-color: var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 	color: #ffffff;
 }
 
@@ -1627,14 +1627,14 @@ body.nowcrm-content-editor .edit-post-layout {
 .nowcrm-wrap .nowcrm-filter-link {
 	padding: 6px 8px;
 	border: 1px solid transparent;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-weight: 500;
 }
 
 .nowcrm-wrap .nowcrm-filter-link.is-active,
 .nowcrm-wrap .nowcrm-filter-link:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 	border-color: var(--nowcrm-line);
 }
 
@@ -1658,14 +1658,14 @@ body.nowcrm-content-editor .edit-post-layout {
 	padding: 0 10px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 13px;
 	white-space: nowrap;
 }
 
 .nowcrm-wrap .nowcrm-filter-btn:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-popover__panel {
@@ -1681,8 +1681,8 @@ body.nowcrm-content-editor .edit-post-layout {
 	padding: 8px;
 	overflow-y: auto;
 	background: var(--nowcrm-surface);
-	border: 1px solid #d4d4d4;
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-line);
+	border-radius: var(--now-ui-card-radius);
 	box-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
@@ -1697,13 +1697,13 @@ body.nowcrm-content-editor .edit-post-layout {
 	gap: 8px;
 	align-items: center;
 	padding: 5px 4px;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 13px;
 }
 
 .nowcrm-wrap .nowcrm-popover__option:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-view-columns {
@@ -1726,7 +1726,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	padding: 8px 10px;
 	background: none;
 	border: 0;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font: inherit;
 	text-align: left;
@@ -1742,7 +1742,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	padding: 12px 16px 16px;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 }
 
 .nowcrm-wrap .nowcrm-advanced-panel #nowcrm-adv-filters {
@@ -1781,7 +1781,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	overflow-x: auto;
 	background: var(--nowcrm-surface);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 }
 
 .nowcrm-wrap .nowcrm-contacts-table {
@@ -1795,7 +1795,7 @@ body.nowcrm-content-editor .edit-post-layout {
 .nowcrm-wrap .nowcrm-contacts-table td {
 	padding: 8px 12px;
 	border: 0;
-	border-bottom: 1px solid #ededed;
+	border-bottom: 1px solid var(--now-ui-line);
 	color: var(--nowcrm-ink);
 	font-size: 14px;
 	line-height: 20px;
@@ -1825,7 +1825,7 @@ body.nowcrm-content-editor .edit-post-layout {
 }
 
 .nowcrm-wrap .nowcrm-contacts-table tbody tr:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-contacts-table tbody tr:last-child th,
@@ -1843,13 +1843,13 @@ body.nowcrm-content-editor .edit-post-layout {
 	width: 14px;
 	height: 14px;
 	margin: 0;
-	border: 1px solid var(--nowcrm-line);
+	border: 1px solid var(--now-ui-control);
 	border-radius: 2px;
 }
 
 .nowcrm-wrap .nowcrm-contacts-table .nowcrm-col-check input[type="checkbox"]:checked {
-	background: var(--nowcrm-ink);
-	border-color: var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 }
 
 .nowcrm-wrap .nowcrm-contacts-table .nowcrm-col-check input[type="checkbox"]:checked::before {
@@ -1862,7 +1862,7 @@ body.nowcrm-content-editor .edit-post-layout {
 
 .nowcrm-wrap .nowcrm-sort {
 	margin-left: 4px;
-	color: #a3a3a3;
+	color: var(--now-ui-muted);
 	font-size: 10px;
 	letter-spacing: 0;
 }
@@ -1881,10 +1881,10 @@ body.nowcrm-content-editor .edit-post-layout {
 	justify-content: center;
 	width: 28px;
 	height: 28px;
-	background: #f3f3f3;
+	background: var(--now-ui-canvas);
 	border: 1px solid var(--nowcrm-line);
 	border-radius: 999px;
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 10px;
 	font-weight: 600;
 	letter-spacing: 0.02em;
@@ -1938,10 +1938,10 @@ body.nowcrm-content-editor .edit-post-layout {
 	max-width: 160px;
 	padding: 2px 8px;
 	overflow: hidden;
-	background: #f9f9f9;
+	background: var(--now-ui-canvas);
 	border: 1px solid var(--nowcrm-line);
 	border-radius: 999px;
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 11px;
 	line-height: 16px;
 	text-overflow: ellipsis;
@@ -1958,10 +1958,10 @@ body.nowcrm-content-editor .edit-post-layout {
 	align-items: center;
 	gap: 6px;
 	padding: 2px 8px;
-	background: #f9f9f9;
+	background: var(--now-ui-canvas);
 	border: 1px solid var(--nowcrm-line);
 	border-radius: 999px;
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 11px;
 	line-height: 16px;
 	white-space: nowrap;
@@ -1970,12 +1970,12 @@ body.nowcrm-content-editor .edit-post-layout {
 .nowcrm-wrap .nowcrm-status-dot {
 	width: 6px;
 	height: 6px;
-	background: #a3a3a3;
+	background: var(--now-ui-muted);
 	border-radius: 999px;
 }
 
 .nowcrm-wrap .nowcrm-status-badge--subscribed .nowcrm-status-dot {
-	background: #1fb34a;
+	background: var(--now-ui-success);
 }
 
 .nowcrm-wrap .nowcrm-contacts--compact .nowcrm-contacts-table th,
@@ -2028,7 +2028,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	height: 26px;
 	padding: 0 6px;
 	border: 1px solid transparent;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 12px;
 	text-decoration: none;
@@ -2036,14 +2036,14 @@ body.nowcrm-content-editor .edit-post-layout {
 
 .nowcrm-wrap .nowcrm-page-size:hover,
 .nowcrm-wrap .nowcrm-page-link:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 	border-color: var(--nowcrm-line);
 }
 
 .nowcrm-wrap .nowcrm-page-size.is-active,
 .nowcrm-wrap .nowcrm-page-link.is-active {
-	background: var(--nowcrm-ink);
-	border-color: var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 	color: #ffffff;
 }
 
@@ -2059,8 +2059,8 @@ body.nowcrm-content-editor .edit-post-layout {
 	align-items: flex-end;
 	padding: 12px 14px;
 	background: var(--nowcrm-surface);
-	border: 1px solid #d4d4d4;
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-line);
+	border-radius: var(--now-ui-radius);
 	box-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.06), 0 1px 2px rgba(0, 0, 0, 0.03);
 }
 
@@ -2082,7 +2082,7 @@ body.nowcrm-content-editor .edit-post-layout {
 	padding: 0;
 	background: none;
 	border: 0;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-muted);
 	font-size: 18px;
 	line-height: 1;
@@ -2090,7 +2090,7 @@ body.nowcrm-content-editor .edit-post-layout {
 }
 
 .nowcrm-wrap .nowcrm-bulk-bar__close:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 	color: var(--nowcrm-ink);
 }
 
@@ -2129,8 +2129,8 @@ body.nowcrm-content-editor .edit-post-layout {
 .nowcrm-wrap .nowcrm-bulk-bar__fields select {
 	min-height: 32px;
 	margin: 0;
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 }
 
 .nowcrm-wrap .nowcrm-bulk-scope {
@@ -2181,35 +2181,35 @@ body.nowcrm-content-editor .edit-post-layout {
 	height: 36px;
 	min-height: 36px;
 	padding: 0 14px;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	font-size: 13px;
 	line-height: 34px;
 }
 
 .nowcrm-contacts-page .nowcrm-contacts__toolbar .button:not(.button-primary) {
 	background: #ffffff;
-	border: 1px solid #e5e5e5;
-	color: #1a1c1c;
+	border: 1px solid var(--now-ui-line);
+	color: var(--now-ui-ink);
 	box-shadow: none;
 }
 
 .nowcrm-contacts-page .nowcrm-contacts__toolbar .button:not(.button-primary):hover {
-	background: #f5f5f5;
-	border-color: #e5e5e5;
-	color: #1a1c1c;
+	background: var(--now-ui-canvas);
+	border-color: var(--now-ui-line);
+	color: var(--now-ui-ink);
 }
 
 .nowcrm-contacts-page .nowcrm-contacts__toolbar .button-primary {
-	background: #1a1c1c;
-	border: 1px solid #1a1c1c;
-	border-radius: 4px;
+	background: var(--now-ui-action);
+	border: 1px solid var(--now-ui-action);
+	border-radius: var(--now-ui-radius);
 	color: #ffffff;
 	box-shadow: none;
 }
 
 .nowcrm-contacts-page .nowcrm-contacts__toolbar .button-primary:hover {
-	background: #333333;
-	border-color: #333333;
+	background: var(--now-ui-hover);
+	border-color: var(--now-ui-hover);
 }
 
 .nowcrm-wrap .nowcrm-filter-popover.is-disabled {
@@ -2222,8 +2222,8 @@ body.nowcrm-content-editor .edit-post-layout {
 	max-height: calc(100vh - 48px);
 	padding: 0;
 	background: var(--nowcrm-surface);
-	border: 1px solid #d4d4d4;
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-line);
+	border-radius: var(--now-ui-card-radius);
 	box-shadow: 0 4px 16px -2px rgba(0, 0, 0, 0.08);
 }
 

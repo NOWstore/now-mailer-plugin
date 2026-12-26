@@ -1,8 +1,6 @@
 # NOW CRM 設計基準：Contacts 列表與詳情
 
-本文件是 NOW 後台唯一適用的設計基準（口語的 `design.md`）。視覺方向沿用 Executive
-Monochrome：Inter／系統字、白底、1px hairline、4px 控制項圓角、狀態色只用於狀態；開工
-不需要外部檔案，若舊筆記或截圖與本文件衝突，以本文件與實際程式為準。
+後台沿用 NOW CIS。英數使用隨外掛附上的 Plus Jakarta Sans，中文優先使用蘋方，其次為 Noto Sans TC。頁面採米白底、白色資料卡、午夜藍內文與 NOW 藍主要操作。控制項圓角 8px，卡片與表格容器圓角 16px。商家郵件與表單的實際輸出沿用各自設定。
 
 **基準來源**
 
@@ -19,21 +17,21 @@ Monochrome：Inter／系統字、白底、1px hairline、4px 控制項圓角、�
 
 ## 1. 共用 token
 
-`assets/css/admin.css` 的 `.nowcrm-wrap` 定義 6 個共用 token：
+`assets/css/admin.css` 的 `.nowcrm-wrap` 從 `assets/now-admin/brand.css` 對應 6 個 Mailer token：
 
 | Token | 值 | 用途 |
 |---|---|---|
-| `--nowcrm-ink` | `#1a1c1c` | 主要文字、選中狀態、主要按鈕 |
-| `--nowcrm-muted` | `#747878` | 次要文字、表頭、說明、未選頁籤 |
-| `--nowcrm-line` | `#e5e5e5` | 卡片、輸入框、表格外框、頁籤底線 |
+| `--nowcrm-ink` | `#0F2747` | 主要文字與標題 |
+| `--nowcrm-muted` | `#5C6A82` | 次要文字、表頭、說明、未選頁籤 |
+| `--nowcrm-line` | `#E6E2DA` | 卡片、表格外框、頁籤底線 |
 | `--nowcrm-surface` | `#ffffff` | 卡片、表格、輸入框、抽屜 |
-| `--nowcrm-canvas` | `#f9f9f9` | 頁面底色、chip 底色、抽屜 footer |
-| `--nowcrm-success` | `#1fb34a` | 已訂閱／正常狀態圓點；只用於狀態 |
+| `--nowcrm-canvas` | `#FAF8F3` | 頁面底色、chip 底色、抽屜 footer |
+| `--nowcrm-success` | `#137333` | 已訂閱／正常狀態圓點；只用於狀態 |
 
-- 新 CSS 能用這 6 個 token 表達的值就用 token；hover、分隔線、錯誤色與陰影目前仍是字面值，不要為了湊 token 另建一套命名。
+- 主要操作與焦點使用 `--now-ui-action`，滑入使用 `--now-ui-hover`，輸入框邊線使用 `--now-ui-control`。共用樣式由 WordPress 工作區的 `brand/` 產生。
 - 動態 token 只在 `admin.css` 定義，其他頁面直接引用，不要另抄曲線或毫秒數：`--nowcrm-ease-out` `cubic-bezier(0.23, 1, 0.32, 1)`、`--nowcrm-ease-in-out` `cubic-bezier(0.77, 0, 0.175, 1)`、`--nowcrm-ease-drawer` `cubic-bezier(0.32, 0.72, 0, 1)`、`--nowcrm-duration-press` `120ms`、`--nowcrm-duration-hover` `120ms`、`--nowcrm-duration-drawer` `240ms`。
 - `contact-detail.css` 的 `--nowcrm-cd-*` 只屬於該頁；自動化畫布和新畫面共用 `--nowcrm-*`。
-- 連結不用藍色，以底線或 hover 區分。狀態色只出現在圓點、錯誤訊息與危險操作。
+- 一般連結用 NOW 藍，保留底線或其他可辨識提示。狀態色只出現在圓點、錯誤訊息與危險操作。
 
 ## 2. Contacts 列表配方
 
@@ -41,16 +39,16 @@ Monochrome：Inter／系統字、白底、1px hairline、4px 控制項圓角、�
 
 | 區域 | 基準 class | 現況 |
 |---|---|---|
-| 分區導覽 | `.nowcrm-contact-tabs` | 所有聯絡人／名單／標籤／分眾；1px 底線，選中 2px ink |
+| 分區導覽 | `.nowcrm-contact-tabs` | 所有聯絡人／名單／標籤／分眾；1px 底線，選中 2px NOW 藍 |
 | 頁首 | `.nowcrm-contacts__head` | 左側 h1＋筆數；右側「更多操作（匯出／重設表格偏好）／匯入／新增聯絡人」 |
 | 篩選列 | `.nowcrm-contacts-filters` | 單一白底 hairline 區塊，padding 10px 12px；搜尋、狀態、名單、標籤、進階、檢視 |
-| 表格外框 | `.nowcrm-contacts-surface` | 白底、1px line、4px 圓角、水平捲動 |
+| 表格外框 | `.nowcrm-contacts-surface` | 白底、1px line、16px 圓角、水平捲動 |
 | 表格 | `.nowcrm-contacts-table` | `min-width:720px`；表頭 11px／500、uppercase、`0.04em`、muted |
 | 頁尾 | `.nowcrm-contacts-footer` | 左側「顯示 a–b，共 n 位」；右側每頁筆數與分頁 |
 | 批次列 | `.nowcrm-bulk-form` | 固定底部；選取後才出現（JS 移除 `hidden`）；進度為 `role="status"` |
 | 空狀態 | `.nowcrm-empty` | 置中；一句說明＋主要動作；現況另附兩個次要入口 |
 
-- 預設每頁 10 筆。列 padding 8px 12px、分隔 `#ededed`、最後一列不畫線；hover 為 `#f5f5f5`。聯絡人欄是頭像 28px＋姓名 14px／500＋Email 12px muted。
+- 預設每頁 10 筆。列 padding 8px 12px、分隔 `#E6E2DA`、最後一列不畫線；hover 為 `#FAF8F3`。聯絡人欄是頭像 28px＋姓名 14px／500＋Email 12px muted。
 - 勾選欄 36px；可排序表頭帶 `aria-sort`，排序圖示 `aria-hidden`。
 - 篩選錯誤時顯示錯誤且不顯示資料，不回退成全部；批次、匯出與計數共用同一個驗證後的篩選範圍。「全選本頁」與「選取全部篩選」是兩個明確動作，勾滿本頁不等於跨頁全選。
 
@@ -79,7 +77,7 @@ Monochrome：Inter／系統字、白底、1px hairline、4px 控制項圓角、�
 | 身份標頭 | `.nowcrm-contact-detail__header` | 頭像 40px、姓名 20px、Email、建立時間、Email／刪除、類型與狀態 |
 | 內容分頁 | `.nowcrm-contact-detail__tabs` | 概覽／Email／訂單／筆記與動態；選中頁籤白底接內容 |
 | 兩欄主體 | `.nowcrm-contact-detail__body` | `minmax(0, 1fr) minmax(260px, 320px)`；gap 16px |
-| 內容卡 | `.nowcrm-contact-detail__section` | 白底、1px line、4px 圓角、16px padding |
+| 內容卡 | `.nowcrm-contact-detail__section` | 白底、1px line、16px 圓角、16px padding |
 | 右側 | `.nowcrm-contact-detail__side` | 狀態、名單、標籤，各自獨立表單 |
 | 筆記 | `.nowcrm-notes__*`、`.nowcrm-notes__drawer` | 表格＋520px 抽屜；一般抽屜 700px |
 
@@ -90,14 +88,14 @@ Monochrome：Inter／系統字、白底、1px hairline、4px 控制項圓角、�
 
 ## 4. 按鈕、表單、狀態與浮層
 
-- 按鈕：主要 `button button-primary`（ink 底、白字、無陰影）；次要 `button`（白底、1px line）。頁首工具列 36px，內容區與篩選列 32px，`<=782px` 時 36px；每個畫面只留一個主要動作，其餘收進「更多操作」。
-- 危險操作：白底、danger 文字與邊框（現況 `#ba1a1a`／`#f0c8cb`）。刪除確認目前是 `onclick="return confirm(...)"` 的 JS；沒有 JS 時仍會直接送出，不能宣稱已有無 JS 確認流程。表單為白底、1px line、4px 圓角、32px 高，focus 是 ink 邊框＋1px ink ring；標籤 12px／500 muted，錯誤欄位加 `aria-invalid="true"`。
+- 按鈕：主要 `button button-primary`（NOW 藍底、白字、無陰影）；次要 `button`（白底、1px line）。頁首工具列 36px，內容區與篩選列 32px，`<=782px` 時 36px；每個畫面只留一個主要動作，其餘收進「更多操作」。
+- 危險操作：白底、danger 文字與邊框（現況 `#AF3035`／`#f0c8cb`）。刪除確認目前是 `onclick="return confirm(...)"` 的 JS；沒有 JS 時仍會直接送出，不能宣稱已有無 JS 確認流程。表單為白底、1px control、8px 圓角、32px 高，focus 是 NOW 藍邊框＋1px NOW 藍 ring；標籤 12px／500 muted，錯誤欄位加 `aria-invalid="true"`。
 - chip：11px、padding 2px 8px、999px、canvas 底、line 邊框，最寬 160px 省略。狀態 badge 是 chip 外形＋6px 圓點；只有已訂閱用 success，其餘灰，且必須保留文字。
 - 頭像：列表 28px、詳情 40px；soft 底、line 邊框、999px；顯示姓名首字母，不載入外部圖片。
 - 抽屜：`<dialog class="nowcrm-drawer">`；一般 `min(700px, 100vw)`、筆記 520px；header 16px 20px、body 20px、footer canvas 底。對話框（例如匯出）為 `min(640px, calc(100vw - 32px))`，head／foot 12px 16px，footer 放取消與主要動作。
-- 浮層選單用 `<details>`（例如「更多操作」）；面板白底、1px `#d4d4d4`、4px 圓角，最大高度 300px。
+- 浮層選單用 `<details>`（例如「更多操作」）；面板白底、1px line、8px 圓角，最大高度 300px。
 - 抽屜與對話框靠 JS 的 `showModal()` 呈現；`<dialog open>` 只是內嵌顯示，不等於完整的無 JS 流程。匯出在 `<noscript>` 另給 CSV 設定頁連結；新增聯絡人 POST 回錯時以 `open` 屬性重開抽屜。
-- 互動回饋共用一層：可點元素移除 tap highlight；`a`、`button`、`.button` 的顏色、邊框、背景與 `transform` 共用 120ms 過渡；按鈕按下 `scale(0.97)`；鍵盤焦點統一 2px ink outline。抽屜滑入 240ms drawer 曲線、遮罩 180ms 淡入；`prefers-reduced-motion: reduce` 時取消位移與按壓縮放，只保留顏色變化。新增互動元素沿用這層，不要每個元件各寫一套 easing。
+- 互動回饋共用一層：可點元素移除 tap highlight；`a`、`button`、`.button` 的顏色、邊框、背景與 `transform` 共用 120ms 過渡；按鈕按下 `scale(0.97)`；鍵盤焦點統一 2px NOW 藍 outline。抽屜滑入 240ms drawer 曲線、遮罩 180ms 淡入；`prefers-reduced-motion: reduce` 時取消位移與按壓縮放，只保留顏色變化。新增互動元素沿用這層，不要每個元件各寫一套 easing。
 
 ## 5. 響應式
 
@@ -116,7 +114,7 @@ Monochrome：Inter／系統字、白底、1px hairline、4px 控制項圓角、�
 新畫面交付前確認：
 
 - 每個 nav 有 `aria-label`；目前位置用 `aria-current="page"`（列表分區導覽與詳情分頁都已如此）。可排序表頭有 `aria-sort`；勾選全部與列勾選都有可讀名稱。
-- 焦點不可移除；現況用 2px ink outline 或 1px ink ring。抽屜關閉後把焦點還給觸發元素（`contact-detail.js` 已處理），新元件比照。
+- 焦點不可移除；現況用 2px NOW 藍 outline 或 1px NOW 藍 ring。抽屜關閉後把焦點還給觸發元素（`contact-detail.js` 已處理），新元件比照。
 - 非同步結果用 live region 或 `role="alert"`；批次進度現況是 `role="status" aria-live="polite"`。錯誤留在脈絡裡：篩選錯誤顯示訊息、不造假資料；表單錯誤保留草稿並把焦點移到訊息。
 - 點擊目標：一般控制項至少 32px，表格列內 icon button 至少 24px。這是新工作的門檻，不是對既有控制項的保證；完整鍵盤走查、所有元件的無 JS 等價流程與跨瀏覽器節奏尚未全面具備，不要用文件宣稱已達成。
 
@@ -129,12 +127,12 @@ Monochrome：Inter／系統字、白底、1px hairline、4px 控制項圓角、�
 |---|---|---|
 | 列表 | Vue＋Element Plus `ContactsTable`；頭像 36px（窄版 30px） | 伺服器渲染表格；頭像 28px；原生表單＋少量 JS |
 | 詳情版面 | `.fcrm_profile_container` 為 `flex`、gap 32px；`.fcrm_profile_sidebar` 為 56px 側軌 | CSS grid 1fr＋260–320px 固定側欄；gap 16px |
-| 詳情標頭 | `.fcrm_profile_header`：8px 圓角、padding 20px | 4px 圓角、16px padding |
+| 詳情標頭 | `.fcrm_profile_header`：8px 圓角、padding 20px | 16px 圓角、16px padding |
 | 表單 | `ProfileOverview.js` 以 Vue 元件排基本資料與地址表單 | 同一 profile 表單內的基本／地址／自訂三張卡 |
-| Token／圓角 | `#0E121B`／`#525866`／`#99A0AE`、success `#1FC16B`、藍色連結；8px 為主流圓角 | `#1a1c1c`／`#747878`／`#e5e5e5`、success `#1fb34a`、無藍色連結；4px |
+| Token／圓角 | `#0E121B`／`#525866`／`#99A0AE`、success `#1FC16B`、藍色連結；8px 為主流圓角 | `#0F2747`／`#5C6A82`／`#E6E2DA`、success `#137333`、藍色連結，8px 控制項與 16px 卡片 |
 | 前端 | Vue／Element Plus | PHP＋原生 HTML／CSS；不新增框架依賴 |
 
-刻意不同：Company UI、sticky note、Fluent 的自動存檔節奏、Element Plus 元件與 8px 圓角、Pro 的 A/B 報表版面。差異寫在功能文件，不假裝等同。
+刻意不同：Company UI、sticky note、Fluent 的自動存檔節奏、Element Plus 元件、Pro 的 A/B 報表版面。差異寫在功能文件，不假裝等同。
 
 ### 總覽與報表
 
@@ -143,7 +141,7 @@ FluentCRM 3.3.1 的 `Dashboard.js` 將快照、近期工作和快速入口放在
 NOW 沿用這個分工：總覽提供可到工作頁的數字和連結，報表才提供期間與比較控制。
 
 - 沿用 Contacts 頁首、分頁、篩選列和可橫捲表格。分析卡片共用白底、1px 邊線、
-  4px 圓角；數字使用等寬數字字形。窄畫面卡片堆疊，不縮小表格欄位。
+  16px 圓角；數字使用等寬數字字形。窄畫面卡片堆疊，不縮小表格欄位。
 - 趨勢以中性色呈現，系列不能只靠顏色辨識。圖表須提供可讀的確切資料；
   無資料時顯示空狀態，不畫出貌似有結果的圖。
 - 篩選與明細以可分享的 URL 為主。明確標示統計期間、資料時間欄位、比較範圍

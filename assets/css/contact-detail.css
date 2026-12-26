@@ -1,12 +1,12 @@
-/* Contact detail — scoped Executive Monochrome surface. */
+/* Contact detail — scoped NOW surface. */
 
 .nowcrm-contact-detail {
-	--nowcrm-cd-line: #e5e5e5;
-	--nowcrm-cd-subtle: #ededed;
-	--nowcrm-cd-ink: #1a1c1c;
-	--nowcrm-cd-muted: #777777;
-	--nowcrm-cd-surface: #ffffff;
-	--nowcrm-cd-canvas: #f9f9f9;
+	--nowcrm-cd-line: var(--now-ui-line);
+	--nowcrm-cd-subtle: var(--now-ui-line);
+	--nowcrm-cd-ink: var(--now-ui-ink);
+	--nowcrm-cd-muted: var(--now-ui-muted);
+	--nowcrm-cd-surface: var(--nowcrm-surface);
+	--nowcrm-cd-canvas: var(--now-ui-canvas);
 }
 
 /* Breadcrumb and previous/next browsing */
@@ -50,14 +50,14 @@
 	padding: 0 9px;
 	background: var(--nowcrm-cd-surface);
 	border: 1px solid var(--nowcrm-cd-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-cd-ink) !important;
 	font-size: 12px;
 	text-decoration: none;
 }
 
 .nowcrm-contact-detail__pager-link:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 	text-decoration: none;
 }
 
@@ -72,7 +72,7 @@
 	padding: 16px;
 	background: var(--nowcrm-cd-surface);
 	border: 1px solid var(--nowcrm-cd-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 }
 
 .nowcrm-contact-detail__identity {
@@ -86,9 +86,9 @@
 .nowcrm-contact-detail .nowcrm-contact-detail__avatar {
 	width: 40px;
 	height: 40px;
-	background: #f3f3f3;
+	background: var(--now-ui-canvas);
 	border: 1px solid var(--nowcrm-cd-line);
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 12px;
 }
 
@@ -137,7 +137,7 @@
 	height: 32px;
 	min-height: 32px;
 	padding: 0 12px;
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	font-size: 13px;
 	line-height: 30px;
 	box-shadow: none;
@@ -146,16 +146,16 @@
 .nowcrm-contact-detail__actions .button-primary,
 .nowcrm-contact-detail__form-actions .button-primary,
 .nowcrm-contact-detail__status-form .button-primary {
-	background: var(--nowcrm-cd-ink);
-	border-color: var(--nowcrm-cd-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 	color: #ffffff;
 }
 
 .nowcrm-contact-detail__actions .button-primary:hover,
 .nowcrm-contact-detail__form-actions .button-primary:hover,
 .nowcrm-contact-detail__status-form .button-primary:hover {
-	background: #333333;
-	border-color: #333333;
+	background: var(--now-ui-hover);
+	border-color: var(--now-ui-hover);
 	color: #ffffff;
 }
 
@@ -165,13 +165,13 @@
 }
 
 .nowcrm-contact-detail__danger {
-	color: #ba1a1a !important;
+	color: var(--now-ui-danger) !important;
 	border-color: #f0c8cb !important;
 	background: var(--nowcrm-cd-surface) !important;
 }
 
 .nowcrm-contact-detail__danger:hover {
-	background: #fcf0f1 !important;
+	background: var(--now-ui-danger-bg) !important;
 }
 
 .nowcrm-contact-detail__meta {
@@ -248,7 +248,7 @@
 
 .nowcrm-contact-detail__tab:focus-visible,
 .nowcrm-contact-detail__pager-link:focus-visible {
-	outline: 2px solid var(--nowcrm-cd-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 2px;
 }
 
@@ -259,7 +259,7 @@
 	padding: 16px;
 	background: var(--nowcrm-cd-surface);
 	border: 1px solid var(--nowcrm-cd-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-card-radius);
 }
 
 .nowcrm-contact-detail__section h2 {
@@ -291,10 +291,10 @@
 .nowcrm-contact-detail__inline-notice {
 	margin: 0 0 12px;
 	padding: 8px 12px;
-	background: #fcf0f1;
+	background: var(--now-ui-danger-bg);
 	border: 1px solid #f0c8cb;
-	border-radius: 4px;
-	color: #8a1f11;
+	border-radius: var(--now-ui-radius);
+	color: var(--now-ui-danger);
 	font-size: 12px;
 	line-height: 18px;
 }
@@ -304,7 +304,7 @@
 }
 
 .nowcrm-contact-detail__inline-notice:focus {
-	outline: 2px solid #ba1a1a;
+	outline: 2px solid var(--now-ui-danger);
 	outline-offset: 2px;
 }
 
@@ -317,7 +317,7 @@ table.nowcrm-contact-detail__fields {
 .nowcrm-contact-detail table.nowcrm-contact-detail__fields th {
 	width: 180px;
 	padding: 8px 12px 8px 0;
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 12px;
 	font-weight: 500;
 	line-height: 18px;
@@ -350,8 +350,8 @@ table.nowcrm-contact-detail__fields {
 	min-height: 32px;
 	padding: 0 10px;
 	background: var(--nowcrm-cd-surface);
-	border: 1px solid var(--nowcrm-cd-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-cd-ink);
 	font-size: 13px;
 	box-shadow: none;
@@ -375,7 +375,7 @@ table.nowcrm-contact-detail__fields {
 .nowcrm-contact-detail__status-form textarea:focus,
 .nowcrm-contact-detail__picker-form input:focus {
 	border-color: var(--nowcrm-cd-ink);
-	box-shadow: 0 0 0 1px var(--nowcrm-cd-ink);
+	box-shadow: 0 0 0 1px var(--now-ui-action);
 	outline: 0;
 }
 
@@ -413,7 +413,7 @@ table.nowcrm-contact-detail__fields {
 }
 
 .nowcrm-contact-detail__status-form label {
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 12px;
 	font-weight: 500;
 }
@@ -450,7 +450,7 @@ table.nowcrm-contact-detail__fields {
 	background: var(--nowcrm-cd-canvas);
 	border: 1px solid var(--nowcrm-cd-line);
 	border-radius: 999px;
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 11px;
 	line-height: 16px;
 }
@@ -483,12 +483,12 @@ table.nowcrm-contact-detail__fields {
 }
 
 .nowcrm-contact-detail__chip-remove:hover {
-	background: #e8e8e8;
+	background: var(--now-ui-line);
 	color: var(--nowcrm-cd-ink);
 }
 
 .nowcrm-contact-detail__chip-remove:focus-visible {
-	outline: 2px solid var(--nowcrm-cd-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 1px;
 }
 
@@ -507,7 +507,7 @@ table.nowcrm-contact-detail__fields {
 }
 
 .nowcrm-contact-detail__picker summary:focus-visible {
-	outline: 2px solid var(--nowcrm-cd-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 2px;
 }
 
@@ -544,11 +544,11 @@ table.nowcrm-contact-detail__fields {
 }
 
 .nowcrm-contact-detail__option:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-contact-detail__option:focus-visible {
-	outline: 2px solid var(--nowcrm-cd-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: 1px;
 }
 
@@ -595,9 +595,9 @@ table.nowcrm-contact-detail__fields {
 	height: 32px;
 	min-height: 32px;
 	padding: 0 12px;
-	background: var(--nowcrm-cd-ink);
-	border: 1px solid var(--nowcrm-cd-ink);
-	border-radius: 4px;
+	background: var(--now-ui-action);
+	border: 1px solid var(--now-ui-action);
+	border-radius: var(--now-ui-radius);
 	color: #ffffff;
 	font-size: 13px;
 	line-height: 30px;
@@ -606,14 +606,14 @@ table.nowcrm-contact-detail__fields {
 }
 
 .nowcrm-contact-detail .nowcrm-notes__add:hover {
-	background: #333333;
-	border-color: #333333;
+	background: var(--now-ui-hover);
+	border-color: var(--now-ui-hover);
 	color: #ffffff;
 }
 
 .nowcrm-contact-detail .nowcrm-notes__add:focus {
-	border-color: var(--nowcrm-cd-ink);
-	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--nowcrm-cd-ink);
+	border-color: var(--now-ui-action);
+	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--now-ui-action);
 	color: #ffffff;
 	outline: 2px solid transparent;
 }
@@ -684,7 +684,7 @@ table.nowcrm-contact-detail__fields {
 }
 
 .nowcrm-notes__field > label {
-	color: #444748;
+	color: var(--now-ui-secondary);
 	font-size: 12px;
 	font-weight: 500;
 	line-height: 16px;
@@ -700,8 +700,8 @@ table.nowcrm-contact-detail__fields {
 	min-height: 36px;
 	padding: 0 10px;
 	background: var(--nowcrm-cd-surface);
-	border: 1px solid var(--nowcrm-cd-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-cd-ink);
 	font-size: 13px;
 	box-shadow: none;
@@ -720,7 +720,7 @@ table.nowcrm-contact-detail__fields {
 .nowcrm-notes__field select:focus,
 .nowcrm-notes__field textarea:focus {
 	border-color: var(--nowcrm-cd-ink);
-	box-shadow: 0 0 0 1px var(--nowcrm-cd-ink);
+	box-shadow: 0 0 0 1px var(--now-ui-action);
 	outline: 0;
 }
 
@@ -732,20 +732,20 @@ table.nowcrm-contact-detail__fields {
 }
 
 .nowcrm-contact-detail .nowcrm-notes__drawer .nowcrm-drawer__footer .button-primary {
-	background: var(--nowcrm-cd-ink);
-	border: 1px solid var(--nowcrm-cd-ink);
+	background: var(--now-ui-action);
+	border: 1px solid var(--now-ui-action);
 	color: #ffffff;
 }
 
 .nowcrm-contact-detail .nowcrm-notes__drawer .nowcrm-drawer__footer .button-primary:hover,
 .nowcrm-contact-detail .nowcrm-notes__drawer .nowcrm-drawer__footer .button-primary:focus {
-	background: #333333;
-	border-color: #333333;
+	background: var(--now-ui-hover);
+	border-color: var(--now-ui-hover);
 	color: #ffffff;
 }
 
 .nowcrm-contact-detail .nowcrm-notes__drawer .nowcrm-drawer__footer .button-primary:focus {
-	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--nowcrm-cd-ink);
+	box-shadow: 0 0 0 1px #ffffff, 0 0 0 2px var(--now-ui-action);
 	outline: 0;
 }
 

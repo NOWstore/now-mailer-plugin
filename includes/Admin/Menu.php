@@ -464,6 +464,23 @@ final class Menu {
 		return $submenu_file;
 	}
 
+	/** Load the same assets on menu pages and separately registered tools. */
+	public static function enqueue_styles(): void {
+		$brand = 'assets/now-admin/brand.css';
+		$admin = 'assets/css/admin.css';
+		wp_enqueue_style( 'nowcrm-brand', plugins_url( $brand, NOWCRM_FILE ), array(), (string) filemtime( NOWCRM_DIR . '/' . $brand ) );
+		wp_enqueue_style( 'nowcrm-admin', plugins_url( $admin, NOWCRM_FILE ), array( 'nowcrm-brand' ), (string) filemtime( NOWCRM_DIR . '/' . $admin ) );
+		if ( ! self::is_order_screen() && ContentEditorPage::SLUG !== self::query( 'page' ) ) {
+			add_action( 'all_admin_notices', array( self::class, 'render_brand' ) );
+		}
+	}
+
+	public static function render_brand(): void {
+		?>
+		<div class="now-admin-brand"><img width="60" height="25" src="<?php echo esc_url( plugins_url( 'assets/now-admin/wordmark.svg', NOWCRM_FILE ) ); ?>" alt="NOW"> Mailer</div>
+		<?php
+	}
+
 	/**
 	 * Whether the current admin screen edits a WooCommerce order.
 	 */
@@ -485,12 +502,7 @@ final class Menu {
 			return;
 		}
 
-		wp_enqueue_style(
-			'nowcrm-admin',
-			plugins_url( 'assets/css/admin.css', NOWCRM_FILE ),
-			array(),
-			(string) filemtime( NOWCRM_DIR . '/assets/css/admin.css' )
-		);
+		self::enqueue_styles();
 
 		if ( $order_screen ) {
 			$stylesheet = 'assets/css/order-panel.css';

@@ -40,18 +40,18 @@
 	padding: 8px 10px;
 	background: var(--nowcrm-canvas);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	text-decoration: none;
 }
 
 .nowcrm-wrap .nowcrm-cart-snapshot__cell:hover {
-	background: #f5f5f5;
+	background: var(--now-ui-canvas);
 }
 
 .nowcrm-wrap .nowcrm-cart-snapshot__cell[aria-current="page"] {
-	background: var(--nowcrm-ink);
-	border-color: var(--nowcrm-ink);
+	background: var(--now-ui-action);
+	border-color: var(--now-ui-action);
 	color: #ffffff;
 }
 
@@ -96,8 +96,8 @@
 	margin: 0;
 	padding: 0 10px;
 	background: var(--nowcrm-surface);
-	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border: 1px solid var(--now-ui-control);
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-ink);
 	font-size: 13px;
 }
@@ -108,8 +108,8 @@
 
 .nowcrm-wrap .nowcrm-cart-field select:focus,
 .nowcrm-wrap .nowcrm-cart-field input[type="email"]:focus {
-	border-color: var(--nowcrm-ink);
-	box-shadow: 0 0 0 1px var(--nowcrm-ink);
+	border-color: var(--now-ui-action);
+	box-shadow: 0 0 0 1px var(--now-ui-action);
 	outline: 0;
 }
 
@@ -138,7 +138,7 @@
 }
 
 .nowcrm-wrap .nowcrm-cart-table-scroll:focus-visible {
-	outline: 2px solid var(--nowcrm-ink);
+	outline: 2px solid var(--now-ui-action);
 	outline-offset: -2px;
 }
 

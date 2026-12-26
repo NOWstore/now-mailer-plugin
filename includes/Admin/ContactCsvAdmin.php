@@ -77,12 +77,7 @@ final class ContactCsvAdmin {
 			return;
 		}
 
-		wp_enqueue_style(
-			'nowcrm-admin',
-			plugins_url( 'assets/css/admin.css', NOWCRM_FILE ),
-			array(),
-			NOWCRM_VERSION
-		);
+		Menu::enqueue_styles();
 		wp_enqueue_script(
 			'nowcrm-contact-csv',
 			plugins_url( 'assets/js/contact-csv.js', NOWCRM_FILE ),
