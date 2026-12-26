@@ -30,7 +30,7 @@
 }
 
 .nowcrm-order-panel__name a {
-	color: var(--nowcrm-ink);
+	color: var(--now-ui-action);
 	text-decoration: none;
 }
 
@@ -126,7 +126,7 @@
 	padding: 8px 10px;
 	background: var(--nowcrm-canvas);
 	border: 1px solid var(--nowcrm-line);
-	border-radius: 4px;
+	border-radius: var(--now-ui-radius);
 	color: var(--nowcrm-muted);
 	font-size: 11px;
 	line-height: 15px;
