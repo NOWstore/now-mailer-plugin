@@ -3,6 +3,13 @@
 .env.*
 !.env.example
 wp-tests-config.php
+*.sql
+*.sql.gz
+
+# Local maintainer notes and roadmap
+/AGENTS.md
+/docs/workflow-plan.md
+*.local.md
 
 # Dependencies and build output
 vendor/
