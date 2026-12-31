@@ -34,8 +34,9 @@ NOW Mailer 是 WordPress 的自架式電子報與 CRM 外掛。你可以在自�
 
 ## 開發、建置與支援
 
-- 從原始碼建置時，依序執行 `npm ci`、`npm run build `和 `bash bin/build-zip.sh`。安裝用 ZIP 會放在 `dist/`。
+- [公開原始碼庫](https://github.com/NOWstore/now-mailer-plugin) 接收開發變更與 PR。依序執行 `npm ci`、`npm run build` 和 `bash bin/build-zip.sh`，安裝用 ZIP 會放在 `dist/`。
+- 本機維護筆記可放在 Git 忽略的 `AGENTS.md`、`docs/workflow-plan.md` 或 `*.local.md`。
 - 從 FluentCRM 搬移資料，或補同步舊訂單，請見 [維運與匯入手冊](docs/operations.md)。測試環境與建置檢查請見 [測試指南](docs/testing.md)。
-- 回報問題時請附上外掛和站台版本、重現步驟與預期結果。 [支援論壇](https://wordpress.org/support/plugin/now-mailer/) · [GitHub Issues](https://github.com/bboyfan/now-mailer-plugin/issues) · [私密漏洞回報](https://github.com/bboyfan/now-mailer-plugin/security/advisories/new)
+- 回報問題時請附上外掛和站台版本、重現步驟與預期結果。 [支援論壇](https://wordpress.org/support/plugin/now-mailer/) · [GitHub Issues](https://github.com/NOWstore/now-mailer-plugin/issues) · [私密漏洞回報](https://github.com/NOWstore/now-mailer-plugin/security/advisories/new)
 
 NOW Mailer 採 GPL-2.0-or-later 授權。 [授權條款](LICENSE)
